@@ -158,6 +158,13 @@ Open:
 3. **The watchdog is fed every 256 instructions**, r3 before each one:
    several heavy natives in a row add up unfed on lapin (the "long
    strings" scenario: 691 ms, r3 332).
+4. **A sound fed with `playStart 1` can click during a WPA3 join.**
+   r3's feeding rule (kept) refills the 4 KB ring only below the level
+   `playStart` asks; at 1 the ring runs down to a few bytes, a turn hands
+   the codec only those, and two 63 ms password steps go by on what it
+   held: 127 ms against the 126 its buffer holds at 16 KB/s, a gap of a
+   millisecond or less (seen once). The boot bytecode asks 1024 and
+   keeps 62 ms to spare (`tests/wpa3_sound.rs`).
 
 ## Things worth knowing before continuing
 
