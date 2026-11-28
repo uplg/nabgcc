@@ -34,6 +34,9 @@ struct World {
     /// stick sees it), or keeping what it sends from the access point.
     rewrite: Option<fn(&mut Vec<u8>)>,
     lose: Option<fn(&[u8]) -> bool>,
+    /// A stick that sends nothing it is handed already protected (no
+    /// key of its own for it): what a real one does is not known.
+    drops_protected: bool,
 }
 
 fn emu_cipher(c: HwCipher) -> Option<Cipher> {
@@ -65,6 +68,7 @@ impl World {
             rng: 0x1234_5678_9ABC_DEF1,
             rewrite: None,
             lose: None,
+            drops_protected: false,
         }
     }
 
@@ -104,6 +108,9 @@ impl Link for World {
             f = crypto::protect(&key, &f, tx.iv, tx.eiv);
         }
         if self.lose.is_some_and(|lose| lose(&f)) {
+            return true;
+        }
+        if self.drops_protected && tx.cipher == HwCipher::None && f[1] & 0x40 != 0 {
             return true;
         }
         self.radio.tx.push_back(TxFrame {
@@ -638,6 +645,62 @@ fn wpa3_notices_an_access_point_that_forgot_it() {
     join_wpa3(&mut w, &mut sta);
     assert_connected(&w, &sta);
     talks_again(&mut w, &mut sta);
+}
+
+/// Attempts to join with the passphrase, each given `ms`, until the
+/// link is up; whether each one was WPA3's.
+fn attempts(w: &mut World, sta: &mut Station, ms: u64) -> Vec<bool> {
+    let mut wpa3 = Vec::new();
+    while sta.net_state() != wifi::S_CONNECTED && wpa3.len() < 10 {
+        start_join(w, sta, &pmk(), PASSPHRASE.as_bytes(), false);
+        run(w, sta, ms, &mut Vec::new());
+        wpa3.push(sta.is_wpa3());
+    }
+    wpa3
+}
+
+/// No real stick has carried a WPA3 link yet: the firmware protects
+/// the frames itself and the stick, holding no key, must pass them as
+/// they are. With one that does not, the rabbit ran the password
+/// exchange for ever on a network that offers WPA2 as well, where the
+/// C firmware joins. Now a first WPA3 link asks the access point under
+/// the keys; three attempts without an answer, and WPA2 it is.
+#[test]
+fn wpa3_that_never_holds_gives_way_to_wpa2_where_offered() {
+    let mut w = World::new(Security::wpa2(PASSPHRASE), Wpa3::Transition);
+    w.drops_protected = true;
+    let mut sta = Station::new();
+    // Each attempt: the exchange, the handshake, the query's time.
+    let wpa3 = attempts(&mut w, &mut sta, 6000);
+    assert_eq!(wpa3[..3], [true; 3], "{wpa3:?}");
+    assert!(wpa3[3..].iter().all(|w| !w), "{wpa3:?}");
+    assert_connected(&w, &sta);
+    talks_again(&mut w, &mut sta);
+}
+
+/// A network that offers WPA3 alone has nothing to give way to.
+#[test]
+fn wpa3_alone_is_never_given_up() {
+    let mut w = World::new(Security::wpa2(PASSPHRASE), Wpa3::Only);
+    w.drops_protected = true;
+    let mut sta = Station::new();
+    let wpa3 = attempts(&mut w, &mut sta, 6000);
+    assert_eq!(wpa3, [true; 10]);
+}
+
+/// Once a WPA3 link has worked, later failures (the access point off,
+/// someone jamming the exchange) change nothing: no way down to WPA2
+/// for whoever can spoil three attempts.
+#[test]
+fn wpa3_that_has_held_is_never_given_up() {
+    let (mut w, mut sta) = joins_wpa3(Wpa3::Transition);
+    run(&mut w, &mut sta, 500, &mut Vec::new());
+    w.drops_protected = true;
+    for _ in 0..5 {
+        start_join(&mut w, &mut sta, &pmk(), PASSPHRASE.as_bytes(), false);
+        run(&mut w, &mut sta, 6000, &mut Vec::new());
+        assert!(sta.is_wpa3());
+    }
 }
 
 /// The same deauthentication in clear, but from someone else while the
