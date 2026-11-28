@@ -396,6 +396,30 @@ fn out_of_memory_breaks_both_the_same_way() {
     assert!(c.world.log.iter().any(|call| call == "reboot"));
 }
 
+/// strcmp gives what newlib's memcmp gives on the rabbit: the difference
+/// of the first bytes that differ, not only its sign (the host's memcmp
+/// gives -1 and 1). It compares the longer string's length, past the
+/// shorter one's end: a 512 KB string against a short one made after
+/// it runs far past the short one, and stops at the first difference.
+#[test]
+fn strcmp_gives_the_difference_of_the_bytes() {
+    let mut f = main_fun();
+    for (a, b) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+        f.b(GETGLOBALB, a).b(GETGLOBALB, b).op(STRCMP).show();
+    }
+    f.int(512 * 1024).op(STRNEW).b(SETLOCALB, 0);
+    f.b(GETLOCALB, 0)
+        .int(0)
+        .int(b'q' as i32)
+        .op(STRSET)
+        .op(DROP);
+    f.b(GETGLOBALB, 0).b(GETLOCALB, 0).op(STRCMP).show();
+    f.b(GETLOCALB, 0).b(GETGLOBALB, 0).op(STRCMP).show();
+    end(&mut f);
+    let out = both(&bytecode(&[b"abc", b"abz", b"ab"], &[&f]));
+    assert!(out.starts_with("-23\r\n23\r\n99\r\n-99\r\n"), "{out}");
+}
+
 /// The natives that go through a string a byte at a time, on long ones:
 /// lapin compares, sums and ciphers what lies in the memory with no
 /// check for each byte, and must do it as the C at every edge.

@@ -125,12 +125,12 @@ Open:
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 113.0
-KB (115 692 bytes), the boot bytecode's 27.6 KB included, packed to 16
+**Flash budget.** 124 KB below the settings sector. lapin takes 114.0
+KB (116 772 bytes), the boot bytecode's 27.6 KB included, packed to 16
 KB, and the rescue core's 20 KB (20 316 bytes used of its 20 472, the
-first image's unpacker in them): 10.4 KB left (lapin-full.bin is 116 340
-bytes). `lapin-first.bin` is 80 603 bytes, 20 sectors and 1 317 bytes
-short of a 21st. The curve and the
+first image's unpacker in them): 9.3 KB left (lapin-full.bin is 117 420
+bytes). `lapin-first.bin` is 81 154 bytes, 20 sectors and 766 bytes
+short of a 21st (the string natives in ARM code took 470 of them). The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
@@ -181,7 +181,16 @@ only hangs the C one has too on hostile bytecode. The `vm` target's
 board counts the steps of the walks a bytecode can make endless without
 an instruction (a native down a cyclic list, a call's tail test down a
 ring of jumps) against its budget, through `Host::walk`, which only the
-fuzzer's build has (feature `walk`); they used to hang it.
+fuzzer's build has (feature `walk`); they used to hang it. A
+two-hour `vm_diff` run found the C machine of `lapin/cref` calling the
+host's memcmp for strcmp: macOS's gives -1 and 1 where newlib's, on the
+rabbit, gives the difference of the bytes, and AddressSanitizer's
+checks all the length, which strcmp takes from the longer string, past
+the shorter one and past the memory. The C machine now has newlib's
+memcmp from the shim, stopping at the first difference and reading
+zero outside its memory as lapin does (r3 reads whatever lies past its
+heap there; only a comparison equal up to the end of the memory gets
+that far).
 
 **Soak.** Two hours of garenne with sound on command, dances, ears,
 tags, group rekeys every 30 s, pairwise rekeys every 10 minutes and an
@@ -517,7 +526,7 @@ apart, which the packer finds side by side; xz's best with the same
 dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
 unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
 1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 1 317 bytes short of one, and `build.sh` prints that number. At its first start the rescue
+more costs about 97 ms; the image is 766 bytes short of one, and `build.sh` prints that number. At its first start the rescue
 core finds no application but the packed one, unpacks it into the
 external RAM behind a copy of itself (3.3 s; its probabilities live in
 the external RAM too, the rescue core's stack has no room for them), checks its CRC and
