@@ -71,3 +71,23 @@ fn i2c_read_returns_what_the_device_said() {
     f.int(0x42).int(3).op(I2CREAD).shows();
     assert_eq!(run(&[], &mut f), "abc\r\n");
 }
+
+/// The boot bytecode unpacked short of its length (a damaged stream)
+/// leaves the rest zero, not what the RAM held: here the function
+/// table's last word, the main function's start, 0.
+#[test]
+fn a_boot_bytecode_filled_short_ends_in_zeros() {
+    let mut f = Fun::new(0, 0);
+    f.int(7).show().op(NIL_).op(RET);
+    let bc = bytecode(&[], &[&f]);
+    assert_eq!(bc[bc.len() - 4..], [0; 4]);
+    let mut mem = memory();
+    mem.heap.fill(0x5A5A_5A5A);
+    let mut vm = Vm::new(Board::default(), &mut mem);
+    vm.boot_with(bc.len(), |memory| {
+        let n = bc.len() - 4;
+        memory[..n].copy_from_slice(&bc[..n]);
+        n
+    });
+    assert_eq!(String::from_utf8(vm.into_host().console).unwrap(), "7\r\n");
+}

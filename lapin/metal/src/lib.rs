@@ -315,12 +315,16 @@ impl<'m, H: Host> Vm<'m, H> {
         self.run_main();
     }
 
-    /// The same for a bytecode `fill` writes straight into the memory,
-    /// from its first byte: unpacked there, the boot bytecode is not
-    /// copied once more.
-    pub fn boot_with(&mut self, fill: impl FnOnce(&mut [u8])) {
+    /// The same for a bytecode of `len` bytes that `fill` writes
+    /// straight into the memory, from its first byte: unpacked there,
+    /// the boot bytecode is not copied once more. `fill` says how many
+    /// bytes it wrote; any it fell short of are zero, not what the RAM
+    /// held before.
+    pub fn boot_with(&mut self, len: usize, fill: impl FnOnce(&mut [u8]) -> usize) {
         self.vmem_init(0);
-        fill(self.bytes_mut());
+        let memory = &mut self.bytes_mut()[..len];
+        let n = fill(memory);
+        memory[n.min(len)..].fill(0);
         self.load_heap(0);
         self.run_main();
     }

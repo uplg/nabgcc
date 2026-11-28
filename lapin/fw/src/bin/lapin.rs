@@ -50,8 +50,8 @@ extern "C" fn main() -> ! {
 
     let mut vm = machine();
     // All of it comes out: build.rs unpacks it once to be sure.
-    vm.boot_with(|memory| {
-        lapin_core::lz::unpack(BOOT_PACKED, &mut memory[..BOOT_LEN]);
+    vm.boot_with(BOOT_LEN, |memory| {
+        lapin_core::lz::unpack(BOOT_PACKED, memory)
     });
     let mut confirmed = false;
     // The button held from the start for 20 seconds asks for the rescue
