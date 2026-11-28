@@ -1606,11 +1606,20 @@ impl Station {
         let to_us = same(&a1, &own);
         let sent_by_ap = same(&a2, &self.ap);
         let our_bss = same(&a3, &self.bssid);
-        if managed && self.state == State::Run && sent_by_ap {
-            self.rssi_sample(rx.rssi as i16);
-        }
         let from_ap = to_us && sent_by_ap && our_bss;
         let subtype = frame[0] & 0xF0;
+        if managed
+            && self.state == State::Run
+            && sent_by_ap
+            && our_bss
+            && matches!(subtype, 0x50 | 0x80)
+        {
+            // The access point's announcements, which a running link's
+            // loss count and rate go by (with what its keys opened, see
+            // `input_data`): any other management frame in clear may be
+            // anyone's.
+            self.rssi_sample(rx.rssi as i16);
+        }
         match subtype {
             0x40 if !managed => {
                 // Probe request: answer if for us or for anyone.
@@ -1993,7 +2002,6 @@ impl Station {
             if !same(&a2, &self.bssid) {
                 return None;
             }
-            self.rssi_sample(rx.rssi as i16);
             (a3, a1)
         } else if direction == 1 && self.mode == Mode::Master {
             if !same(&a1, &self.bssid) {
@@ -2097,6 +2105,11 @@ impl Station {
             // then a message 3 sent again in clear, message 4 lost, is
             // let in and answered.)
             return None;
+        }
+        if self.mode == Mode::Managed && (decrypted || matches!(self.security, Security::Open)) {
+            // From the access point: its keys opened it, its number was
+            // new (on an open link nothing can tell).
+            self.rssi_sample(rx.rssi as i16);
         }
         match subtype {
             0x00 => {
@@ -3819,6 +3832,42 @@ mod tests {
         assert_eq!((s.state, probes(&air)), (State::Run, 4));
         s.tick(&mut air);
         assert_eq!(s.state, State::Idle);
+    }
+
+    /// Frames in clear with the access point's address, which anyone can
+    /// send, kept a keyed link "running" after its access point had
+    /// gone (WPA3's protection of management frames included): each
+    /// started the loss count again, and its strength moved the rate.
+    /// Only the access point's announcements, and what its keys opened,
+    /// count now.
+    #[test]
+    fn frames_in_clear_do_not_keep_a_gone_access_point_alive() {
+        let forged = [
+            from_ap(0, &OWN, &IP),
+            frame([0x48, 0x02], &OWN, &AP, &AP, &[]),
+            frame([0xD0, 0], &OWN, &AP, &AP, &[8, 0, 1, 2]),
+            frame([0xB0, 0], &OWN, &AP, &AP, &[0, 0, 2, 0, 0, 0]),
+        ];
+        let ticks = LOSS_TICKS + 2 * LOSS_PROBES + 1;
+        for security in [WPA2, Security::Sae { h2e: false }] {
+            let mut s = running(security);
+            let mut air = Air::default();
+            for _ in 0..ticks {
+                s.tick(&mut air);
+                for f in &forged {
+                    input(&mut s, &mut air, f, false);
+                }
+            }
+            assert_eq!(s.state, State::Idle, "{security:?}");
+        }
+        // A frame the stick opened under the keys, its number new, does.
+        let mut s = running(WPA2);
+        let mut air = Air::default();
+        for _ in 0..ticks {
+            s.tick(&mut air);
+            assert!(input(&mut s, &mut air, &from_ap(0, &OWN, &IP), true).is_some());
+        }
+        assert_eq!(s.state, State::Run);
     }
 
     /// Joining an access point that does not answer (it was off): its
