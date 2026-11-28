@@ -64,12 +64,13 @@ pub fn r3() -> Vec<u8> {
 
 /// A file of lapin's build (`lapin/build.sh`), when it is there: it
 /// needs a nightly toolchain, and the tests that want it are skipped
-/// without it.
+/// without it (or fail, with `NABEMU_REQUIRE_IMAGES`:
+/// [`nabemu::testing::missing`]).
 pub fn lapin_target(file: &str) -> Option<Vec<u8>> {
     let path = format!("{}/../../lapin/target/{file}", env!("CARGO_MANIFEST_DIR"));
-    let found = std::fs::read(path).ok();
+    let found = std::fs::read(&path).ok();
     if found.is_none() {
-        eprintln!("skipped: lapin is not built");
+        nabemu::testing::missing(&format!("lapin is not built: no {path}"));
     }
     found
 }
@@ -95,18 +96,17 @@ pub fn lapin_under_test() -> Option<Vec<u8>> {
 /// repository: its build is `NABEMU_GARENNE` when that is set, else
 /// `garenne/build/garenne.bin` in the checkout of clapier beside this
 /// repository's main checkout (found from git's common directory, so
-/// that a worktree finds it too). Without either, the tests that want
-/// it skip, and say where they looked.
+/// that a worktree finds it too); `scripts/garenne.sh` fetches the
+/// release the CI uses. Without either, the tests that want it skip,
+/// and say where they looked (or fail, with `NABEMU_REQUIRE_IMAGES`).
 pub fn garenne() -> Option<Vec<u8>> {
     let path = match std::env::var_os("NABEMU_GARENNE") {
         Some(path) => std::path::PathBuf::from(path),
-        None => main_checkout()
-            .parent()?
-            .join("clapier/garenne/build/garenne.bin"),
+        None => main_checkout().join("../clapier/garenne/build/garenne.bin"),
     };
     let found = std::fs::read(&path).ok();
     if found.is_none() {
-        eprintln!("skipped: no garenne build at {}", path.display());
+        nabemu::testing::missing(&format!("no garenne build at {}", path.display()));
     }
     found
 }

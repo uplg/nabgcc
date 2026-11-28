@@ -700,7 +700,10 @@ fn rfid_ms(image: &[u8], call: &[u8], calls: usize) -> u64 {
 /// and a half times as long.
 #[test]
 fn the_tag_reader_is_as_quick_as_r3s() {
-    let Some(lapin) = common::lapin() else { return };
+    // Both firmwares, once: in the run on lapin.
+    let Some(lapin) = common::lapin_under_test() else {
+        return;
+    };
     let get = [metal::OP_RFID_GET, DROP];
     let mut read = vec![metal::OP_RFID_GET];
     read.extend(metal::int(1));

@@ -23,7 +23,11 @@ Nothing here has been on a real rabbit.
 The emulator tests that run the Rust firmware (`tests/lapin.rs`) and
 garenne (`tests/garenne.rs`) skip themselves when their image is not
 there, so build `lapin` first. The CPU test ROMs go in
-`tools/emu/tests/roms` (see the emulator's README).
+`tools/emu/tests/roms` (see the emulator's README). Garenne is found
+beside this repository (`../clapier/garenne/build/garenne.bin`) or
+where `NABEMU_GARENNE` says; `scripts/garenne.sh` fetches the clapier
+release the CI uses. With `NABEMU_REQUIRE_IMAGES=1`, which the CI and
+`scripts/ci-local.sh` set, a missing image fails its tests instead.
 
 ## The plan, and where it is
 
