@@ -26,7 +26,7 @@ point, on the host.
 board up, starts the USB host and the Wi-Fi stick, then runs the boot
 bytecode (the one the r3 release carries, `fw/src/boot.bc`) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 115.6 KB of the 124 KB, rescue core included, the
+firmware's drivers and its 802.11 station. 115.9 KB of the 124 KB, rescue core included, the
 boot bytecode's 27.6 KB included.
 
 It passes the emulator's acceptance tests, the ones written for the C
@@ -46,7 +46,11 @@ frames, CCMP done in software (the stick may hold no key on such a
 link), BIP on broadcast deauthentications, SA Query answered, and the
 wait an access point asks for after a restart. Coming back to the same
 network it reuses the key of the last exchange (PMKSA caching), and
-falls back to the full exchange if the access point forgot it.
+falls back to the full exchange if the access point forgot it. The
+first WPA3 link of a start proves itself by an SA Query the access
+point answers under the keys; three attempts that get no answer, and a
+network that offers WPA2 too is joined with WPA2 until the next start
+(no real stick has carried a WPA3 link yet: `docs/first-flash.md`).
 
 On every kind of network it also takes a new pairwise key on a running
 link (the access point's periodic rekey), which the C firmware ignored
@@ -101,8 +105,10 @@ rabbit.
 A rescue core holds the first 20 KB of the flash, which updates never
 rewrite: a power cut during an update, or an image that keeps
 crashing, leaves a rabbit that raises "Nabaztag-secours" and takes a
-new image from a phone (`src/boot.rs`, `src/rescue.rs`); the button
-held 20 seconds from power-on asks for it too. `build.sh`
+new image from a phone, written at a press of the rabbit's button
+(`src/boot.rs`, `src/rescue.rs`); the button held 20 seconds from
+power-on asks for it too, and so does, read by the core itself, the
+button held at power-on, let go and pressed again. `build.sh`
 makes `target/lapin-full.bin`, the image a lapin rabbit is sent to
 update, and the one a rabbit that still runs the C firmware is sent
 once: garenne has the C firmware write the rescue core alone, and the

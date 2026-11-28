@@ -187,12 +187,12 @@ Open:
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 115.6
-KB (118 384 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
+**Flash budget.** 124 KB below the settings sector. lapin takes 115.9
+KB (118 712 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
 included, packed to 16 KB (`lapin/core/src/lz.rs`, unpacked into the
 machine's memory at every start: that compression stays, it saves the
-flash itself), and the rescue core's 20 KB (19 468 bytes used of its
-20 472): 8 592 bytes left. The first flash no longer bounds the
+flash itself), and the rescue core's 20 KB (19 916 bytes used of its
+20 472): 8 264 bytes left. The first flash no longer bounds the
 application: r3 writes the core's five sectors whatever the
 application's size, and the core writes the rest. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
@@ -291,10 +291,18 @@ boot bytecode starts the bytecode its server sent, and restarts
 unconfirmed after ten minutes as a station without it; time in setup
 mode does not count), the core raises an open network
 "Nabaztag-secours-XXXX" (192.168.0.1, DHCP) with a page to send it
-`lapin-full.bin` from a phone; with an application in place it gives
-it another try after ten minutes without a request, or at once from
-the page. The button held 20 seconds from power-on (setup takes 2, the
-factory test 8) asks a running application for the rescue core.
+`lapin-full.bin` from a phone, which it writes at a press of the
+rabbit's button within the minute (the network is open: an image
+alone, from whoever is in range, is not enough); with an application
+in place it gives it another try after ten minutes without a request,
+or at once from the page. The button held 20 seconds from power-on
+(setup takes 2, the factory test 8) asks a running application for the
+rescue core; the core has a way in of its own, for an application that
+starts, feeds the watchdog and never reads the button: held at
+power-on, let go, pressed again, each within 1.5 s (`asked_by_hand`,
+`bin/rescue.rs`). A button held on at power-on is therefore the
+application's 1.5 s later: the factory test wants it held 8.5 s from
+power-on where r3 wants 7, the 20 seconds are 21.5.
 Léonard chose this over a download from clapier: no server change.
 `tools/emu/tests/rescue.rs` cuts the power at 17 points of an update:
 the rabbit always comes back. An image with a new core is written
@@ -330,7 +338,12 @@ message 3: timing only for the bytecode.
 SAE is reported as WPA2, and the station uses SAE when the settings
 hold the passphrase (the setup page stores it next to the derived key).
 The stick cannot protect management frames, so on a WPA3 link it holds
-no key and the firmware does CCMP itself. On the emulated ARM7 a join
+no key and the firmware does CCMP itself. No real stick has done that
+yet: the first WPA3 link of a start asks the access point an SA Query
+under the keys, and after three attempts without an answer a network
+that offers WPA2 too is joined with WPA2 until the next start
+(`sae_proven`, `core/src/wifi.rs`); once a link has answered, nothing
+falls back. On the emulated ARM7 a join
 takes 2.0 s after the scan; after a power cut the access point's SA
 Query is waited out (status 30) and the rabbit is back in 9 s.
 

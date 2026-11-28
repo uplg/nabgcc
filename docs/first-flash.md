@@ -76,7 +76,8 @@ Each line names the test that shows it.
    every 32nd of its flash operations
    (`first_flash::a_power_cut_during_the_cores_write_of_the_application`):
    the external RAM goes with the power, so the rescue network, from
-   where a phone sends `lapin-full.bin`; after its last operation,
+   where a phone sends `lapin-full.bin` (written at a press of the
+   rabbit's button, procedure, step 5); after its last operation,
    lapin. Never dead. During r3's write, at every 16th of it
    (`first_flash::a_power_cut_during_r3s_write_of_the_rescue_core`):
    **still fatal, and pinned as a Known defect: a cut during those
@@ -209,6 +210,19 @@ read on the console (115200 baud) or to watch:
 - **The clock**: APB at 32 MHz once switched, so the watchdog's period
   is 2.1 s.
 - **The stick's power across a watchdog reset** (item 21).
+- **WPA3 on the real stick.** On a WPA3 link the stick holds no key
+  and the firmware protects the frames itself: the stick must send a
+  frame handed over already protected as it is, and hand up, as they
+  came, the protected frames it has no key for, management frames
+  included. No real RT2573 has done it under this firmware. A first
+  WPA3 link therefore asks the access point a question under the keys
+  (an SA Query) as soon as it is up; three attempts without an answer
+  and a network that offers WPA2 as well (Léonard's does) is joined
+  with it, the stick encrypting as under r3
+  (`station::wpa3_that_never_holds_gives_way_to_wpa2_where_offered`).
+  The console says which: `wifi: WPA3 never held, WPA2 where offered`,
+  about a minute after the start, or nothing. Once a WPA3 link has
+  answered, nothing falls back until the next start.
 - **A phone on an open 802.11b network with no internet**: some phones
   leave such a network, or send the page's request over their mobile
   data. Turn the phone's mobile data off before joining
@@ -263,11 +277,22 @@ read on the console (115200 baud) or to watch:
    check the page, then follow "Redémarrer sans rien changer": lapin
    starts again. Note what the console said at each start (the
    `start:` and `wifi` lines).
+
+   Then the rescue core's own way in, which asks nothing of the
+   application: power off, then on with the button held, let it go and
+   press it again, each within a second and a half. The same network
+   must appear (`secours: asked for`), with no `lapin 0.1` before it.
+   (A button held on at power-on reaches the application a second and
+   a half later than before: the 20 seconds above are 21.5.)
 5. If instead the network "Nabaztag-secours-XXXX" appears (a write cut
    short, the image lost from the RAM or damaged there): from a phone,
    join it (open,
-   DHCP), open http://192.168.0.1 and send `lapin-full.bin`. The core
-   writes the application and starts it.
+   DHCP), open http://192.168.0.1 and send `lapin-full.bin`. The page
+   says the image is received and the rabbit turns blue: press its
+   button within the minute (the network is open, the press is what
+   says the image is wanted). The core writes the application and
+   starts it. Without a press the image is dropped and the rabbit is
+   red again: send it once more.
 6. If neither within five minutes: power off, on again once. If still
    nothing, the rabbit waits for the bench; do not retry blindly.
 
