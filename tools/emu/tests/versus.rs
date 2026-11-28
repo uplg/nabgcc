@@ -911,6 +911,17 @@ fn rfid(r: &Rabbit, card: &mut Card) {
 
 // What the program does when something happens around the rabbit.
 
+/// The colour the scenarios light the nose in, one the boot bytecode
+/// never shows: waiting for "a change of the LEDs" would take the boot's
+/// own colours (they differ with its timing) for the reaction, or miss
+/// a nose already in the colour asked.
+const SIGNAL: i32 = 0xFF00FF;
+
+/// Whether the nose shows [`SIGNAL`] (the board's 7-bit levels).
+fn signalled(m: &Machine) -> bool {
+    m.soc.board.leds[0] == [126, 0, 126]
+}
+
 /// A program whose loop callback, at the head button's press, starts
 /// ear 0, lights the nose and starts a tone, in that order; and stops
 /// the ear three teeth on.
@@ -933,7 +944,7 @@ fn reacting() -> Vec<u8> {
         .jump(GOTO, end);
     poll.here(idle).op(&[BUTTON2]).jump(ELSE, end);
     poll.op(&[INTB, 0, INTB, 1, MOTORSET, DROP, INTB, 0])
-        .int(0xFF00FF)
+        .int(SIGNAL)
         .op(&[LED, DROP]);
     poll.int(1).int(2).op(&[
         PLAYSTART, DROP, GETGLOBALB, SOUND, INTB, 0, NIL, PLAYFEED, DROP,
@@ -979,7 +990,6 @@ fn button(r: &Rabbit, card: &mut Card) {
         card.booting(&mut m);
         running(&mut m, card);
         wait(&mut m, 1000 + phase * 5);
-        let leds = m.soc.board.leds;
         let teeth = m.soc.board.ears.map(|e| e.pulses);
         let moved = |m: &Machine| {
             m.soc
@@ -991,7 +1001,7 @@ fn button(r: &Rabbit, card: &mut Card) {
         };
         let marks: [&dyn Fn(&Machine) -> bool; 5] = [
             &|m| m.soc.board.ears.iter().any(|e| e.direction != 0),
-            &|m| m.soc.board.leds != leds,
+            &signalled,
             &|m| m.soc.board.amplifier && m.soc.board.codec.consumed > 44,
             &moved,
             &|m| moved(m) && m.soc.board.ears.iter().all(|e| e.direction == 0),
@@ -1082,7 +1092,7 @@ fn polling(r: &Rabbit, card: &mut Card) {
         .jump(GOTO, end);
     poll.here(look).op(&[RFIDGET, NIL, NE]).jump(ELSE, end);
     poll.op(&[INTB, 0])
-        .int(0x00FF00)
+        .int(SIGNAL)
         .op(&[LED, DROP])
         .set(SEEN, &[INTB, 1]);
     poll.here(end).end();
@@ -1102,9 +1112,8 @@ fn polling(r: &Rabbit, card: &mut Card) {
         until(&mut m, 60_000, "the loop counted", |m| said(m).len() >= 2);
         turns = said(&m)[1] as f64;
         wait(&mut m, phase * 5);
-        let leds = m.soc.board.leds;
         m.soc.board.rfid.tags.push(Tag::new(UID));
-        let at = timeline(&mut m, 5000, &[&|m| m.soc.board.leds != leds], |_, _| {});
+        let at = timeline(&mut m, 5000, &[&signalled], |_, _| {});
         runs.push(vec![at[0].expect("the nose lit") as f64]);
         card.seen(&m);
     }
