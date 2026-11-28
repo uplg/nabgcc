@@ -10,6 +10,14 @@ pub trait Bus {
     fn write8(&mut self, addr: u32, val: u8);
     fn write16(&mut self, addr: u32, val: u16);
     fn write32(&mut self, addr: u32, val: u32);
+    /// An instruction's fetch: a read, which a bus may make faster where
+    /// code runs from.
+    fn fetch16(&mut self, addr: u32) -> u16 {
+        self.read16(addr)
+    }
+    fn fetch32(&mut self, addr: u32) -> u32 {
+        self.read32(addr)
+    }
 }
 
 pub const MODE_USR: u32 = 0x10;
@@ -277,14 +285,14 @@ impl Cpu {
         }
         if self.thumb() {
             let pc = self.r[15] & !1;
-            let op = bus.read16(pc) as u32;
+            let op = bus.fetch16(pc) as u32;
             let cycles = self.thumb_cycles(op);
             self.r[15] = pc.wrapping_add(2);
             self.exec_thumb(bus, op, pc);
             cycles
         } else {
             let pc = self.r[15] & !3;
-            let op = bus.read32(pc);
+            let op = bus.fetch32(pc);
             self.r[15] = pc.wrapping_add(4);
             if !self.cond(op >> 28) {
                 return 1;

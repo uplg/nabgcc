@@ -1535,6 +1535,38 @@ impl Soc {
         buf.get_mut(off..off + N)?.try_into().ok()
     }
 
+    /// An instruction's fetch: straight from the flash or the internal
+    /// RAM, where code runs from, with what `read` does there (the flash
+    /// read noted for its rules, nothing while it is busy); from anywhere
+    /// else, `read`.
+    #[inline(always)]
+    fn fetch<const N: usize>(&mut self, addr: u32) -> u32 {
+        let (buf, off) = match addr >> 28 {
+            0x0 => {
+                if self.flash_is_away(addr) {
+                    return !0;
+                }
+                let off = if addr < FLASH_BASE {
+                    addr
+                } else {
+                    addr - FLASH_BASE
+                };
+                (&self.flash, off)
+            }
+            0x1 => (&self.iram, addr - IRAM_BASE),
+            _ => return self.read::<N>(addr),
+        };
+        let off = off as usize;
+        match buf.get(off..off + N) {
+            Some(bytes) => {
+                let mut b = [0u8; 4];
+                b[..N].copy_from_slice(bytes);
+                u32::from_le_bytes(b)
+            }
+            None => self.read::<N>(addr),
+        }
+    }
+
     /// A read of `N` bytes (1, 2 or 4) from the processor's bus, zero
     /// extended. The width is a constant so that each of [`Bus`]'s
     /// reads compiles to its own straight path.
@@ -1692,6 +1724,16 @@ impl Bus for Soc {
     #[inline]
     fn write32(&mut self, addr: u32, val: u32) {
         self.write::<4>(addr, val)
+    }
+
+    #[inline(always)]
+    fn fetch16(&mut self, addr: u32) -> u16 {
+        self.fetch::<2>(addr) as u16
+    }
+
+    #[inline(always)]
+    fn fetch32(&mut self, addr: u32) -> u32 {
+        self.fetch::<4>(addr)
     }
 }
 
