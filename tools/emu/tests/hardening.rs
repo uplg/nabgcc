@@ -300,6 +300,77 @@ mod rescue_network {
         assert!(page.contains("200 OK"), "{page}");
     }
 
+    /// Run until the rabbit has sent a frame holding `text`, and stop
+    /// right there: the phone has not heard it yet.
+    fn to_the_answer(m: &mut Machine, text: &[u8]) {
+        let by = m.soc.millis() + 60_000;
+        let mut seen = 0;
+        loop {
+            // Only the frames sent since the last look.
+            let sent = m.radio.borrow().tx.len();
+            if sent > seen {
+                let radio = m.radio.borrow();
+                let new = radio.tx.iter().skip(seen);
+                if new
+                    .clone()
+                    .any(|t| t.data.windows(text.len()).any(|w| w == text))
+                {
+                    return;
+                }
+                seen = sent;
+            }
+            assert!(m.soc.millis() < by, "no answer holding {text:?}");
+            m.step();
+        }
+    }
+
+    /// A rabbit without an application, sent an image from a phone that
+    /// is gone the moment the answer ("image received") goes out, and
+    /// what `then` does to it: the image is written all the same, within
+    /// seconds. It never was, without the phone's acknowledgement (each
+    /// retransmission put the two seconds' wait back), and a
+    /// deauthentication or a new SYN of the connection threw the checked
+    /// image away.
+    fn written_though_the_phone_is_gone(then: impl FnOnce(&mut Machine)) {
+        let Some(image) = lapin() else { return };
+        let mut m = rescued(&image);
+        m.visitor.as_mut().unwrap().post("/flash", &image);
+        to_the_answer(&mut m, b"Image re");
+        then(&mut m);
+        until(&mut m, 5000, "the image written", restarted);
+        assert!(
+            m.soc.flash[RESCUE..image.len()] == image[RESCUE..],
+            "the application written"
+        );
+    }
+
+    #[test]
+    fn an_image_is_written_when_its_answer_is_never_acknowledged() {
+        written_though_the_phone_is_gone(|m| m.visitor = None);
+    }
+
+    #[test]
+    fn an_image_is_written_when_the_phone_leaves_before_its_answer() {
+        written_though_the_phone_is_gone(|m| {
+            let bssid = phone(m).network.as_ref().unwrap().1;
+            m.visitor = None;
+            let deauth = frame([0xC0, 0], bssid, PHONE, bssid, &[0x20, 0, 3, 0]);
+            m.radio.borrow_mut().rx.push_back(RxFrame::new(deauth));
+        });
+    }
+
+    #[test]
+    fn an_image_is_written_when_its_connection_is_opened_again() {
+        written_though_the_phone_is_gone(|m| {
+            let ip = phone(m).address.unwrap();
+            let bssid = phone(m).network.as_ref().unwrap().1;
+            m.visitor = None;
+            // The upload's own port: the first connection the phone made.
+            let again = syn(bssid, ip, 49153);
+            m.radio.borrow_mut().rx.push_back(RxFrame::new(again));
+        });
+    }
+
     /// A TCP SYN to port 80 from `port`, as an 802.11 data frame.
     fn syn(bssid: [u8; 6], ip: [u8; 4], port: u16) -> Vec<u8> {
         let mut f = frame(
@@ -329,6 +400,30 @@ mod rescue_network {
         f.extend(ipv4);
         f.extend(tcp);
         f
+    }
+
+    /// A phone gone in the middle of an answer (the page's, never
+    /// acknowledged) does not keep the rabbit in its rescue core either:
+    /// the connection is given up after ten seconds of silence, and ten
+    /// minutes later the rabbit is back on its application. It stayed
+    /// in the rescue core for good, retransmitting the page.
+    #[test]
+    fn a_phone_gone_in_the_middle_of_an_answer_does_not_keep_it() {
+        let Some(image) = lapin() else { return };
+        let mut m = on_open_network(&image);
+        m.soc.board.button = true;
+        until(&mut m, 40_000, "the rescue core asked for", |m| {
+            m.console().contains("secours: asked for")
+        });
+        m.soc.board.button = false;
+        rescue_network_up(&mut m);
+        phone_on_the_rescue_network(&mut m);
+        m.visitor.as_mut().unwrap().get("/");
+        to_the_answer(&mut m, b"Lapin en secours");
+        m.visitor = None;
+        until(&mut m, 11 * 60_000, "back to the application", |m| {
+            m.console().contains("secours: back to the application")
+        });
     }
 
     /// The button held for 20 seconds from the start asks a working

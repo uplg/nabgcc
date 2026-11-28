@@ -146,13 +146,15 @@ pub struct Rescue {
     iss: u32,
     /// Bytes of the answer acknowledged so far.
     acked: usize,
+    /// When the last segment went, for its retransmission.
     sent_at: u32,
     request: usize,
     answer: &'static [u8],
     after: After,
     ends: Ends,
     last_visit: u32,
-    /// When the connection under way was last heard from.
+    /// When the connection under way was last heard from: its silence
+    /// gives it up, or writes the image it brought.
     heard_at: u32,
     /// How much of the request was searched for the end of its headers.
     scanned: usize,
@@ -295,11 +297,20 @@ impl Rescue {
                 self.input(stick, &rx[..got.len]);
             }
             self.retransmit(stick);
-            // Once the answer is through (or its end left unacknowledged
-            // for two seconds), do what it said.
+            // A connection silent for ten seconds is given up (a phone
+            // gone in the middle): no more retransmissions, and the
+            // idle return below may come.
+            let silent = timer::since(self.heard_at);
+            if silent > 10_000 {
+                self.tcp = Tcp::Listen;
+            }
+            // Once the answer is through, or nothing has been heard
+            // from the phone for two seconds whatever the connection's
+            // state (a checked image is written even if its answer is
+            // never acknowledged), do what it said.
             let through = self.tcp == Tcp::Listen
-                || (self.tcp == Tcp::Closing
-                    && (self.ends.ours_acked || timer::since(self.sent_at) > 2000));
+                || (self.tcp == Tcp::Closing && self.ends.ours_acked)
+                || silent > 2000;
             if through && self.after != After::Nothing {
                 match self.after {
                     After::Flash(len) => {
@@ -365,10 +376,11 @@ impl Rescue {
                 self.send(stick, n + 12, true);
                 self.peer = Some(a2);
             }
+            // Gone: what its last request asked is done at once (the
+            // connection is over), a checked image written.
             (0xA0 | 0xC0, 0) if for_us && self.peer == Some(a2) => {
                 self.peer = None;
                 self.tcp = Tcp::Listen;
-                self.after = After::Nothing;
             }
             (0x08, 1)
                 if for_us
@@ -570,8 +582,10 @@ impl Rescue {
         if flags & 0x02 != 0 {
             // A second connection while one is under way (a browser's
             // spare one, a favicon) is not taken: it would drop the
-            // upload. One silent for ten seconds is given up.
-            let busy = self.tcp != Tcp::Listen && !ours && timer::since(self.heard_at) < 10_000;
+            // upload (one silent for ten seconds is given up, in
+            // `run`). Nor any while a checked image waits to be
+            // written: its request's buffer holds it.
+            let busy = (self.tcp != Tcp::Listen && !ours) || matches!(self.after, After::Flash(_));
             if busy {
                 return;
             }
