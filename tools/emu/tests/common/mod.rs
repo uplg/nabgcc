@@ -80,12 +80,6 @@ pub fn lapin() -> Option<Vec<u8>> {
     lapin_target("lapin-full.bin")
 }
 
-/// The image the server sends an r3 rabbit, once: the rescue core, then
-/// the application packed.
-pub fn lapin_first() -> Option<Vec<u8>> {
-    lapin_target("lapin-first.bin")
-}
-
 /// The image of the firmware under test when that is lapin: the tests
 /// of what r3 does not have skip on r3.
 pub fn lapin_under_test() -> Option<Vec<u8>> {

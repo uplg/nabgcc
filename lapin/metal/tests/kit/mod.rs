@@ -93,7 +93,7 @@ impl Host for Board {
         data.fill(0xFF);
     }
     fn settings_write(&mut self, _: u32, _: &[u8]) {}
-    fn flash_firmware(&mut self, _: &[u8]) -> ! {
+    fn flash_firmware(&mut self, _: &[u8]) {
         self.reboot()
     }
     fn reboot(&mut self) -> ! {

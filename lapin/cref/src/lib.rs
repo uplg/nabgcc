@@ -232,7 +232,7 @@ impl Host for World {
         let o = offset as usize;
         self.settings[o..o + data.len()].copy_from_slice(data);
     }
-    fn flash_firmware(&mut self, image: &[u8]) -> ! {
+    fn flash_firmware(&mut self, image: &[u8]) {
         self.note_flash(image);
         std::panic::panic_any(Rebooted)
     }

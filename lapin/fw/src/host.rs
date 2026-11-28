@@ -287,7 +287,7 @@ impl Host for Board {
         flash::write_settings_at(offset as usize, data);
     }
 
-    fn flash_firmware(&mut self, image: &[u8]) -> ! {
+    fn flash_firmware(&mut self, image: &[u8]) {
         flash::write_firmware(image)
     }
 

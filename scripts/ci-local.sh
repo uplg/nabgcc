@@ -8,7 +8,7 @@ step() { printf '\n== %s\n' "$*"; }
 
 cd "$root/lapin"
 step "lapin: portable crates and the firmware"
-crates=(-p lapin-p256 -p lapin-core -p lapin-metal -p lapin-metal-cref -p lapin-pack)
+crates=(-p lapin-p256 -p lapin-core -p lapin-metal -p lapin-metal-cref)
 cargo fmt --all --check
 cargo clippy --profile host "${crates[@]}" --all-targets -- -D warnings
 (cd fw && cargo clippy --release -- -D warnings)

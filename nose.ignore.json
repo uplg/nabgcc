@@ -26,7 +26,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "82312d7dd8154156",
+      "family_id": "a61aa6c6b24beb20",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },
@@ -128,11 +128,6 @@
     {
       "family_id": "2beb38e4f6bb1689",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (CCM)",
-      "owner": "lapin"
-    },
-    {
-      "family_id": "cbdfeeedeb903e65",
-      "reason": "The two-line address preamble of two frame parsers; a helper would only rename it, and any firmware change reshuffles lapin-first.bin.",
       "owner": "lapin"
     },
     {

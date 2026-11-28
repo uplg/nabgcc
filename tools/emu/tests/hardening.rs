@@ -4,10 +4,7 @@
 
 mod common;
 
-use common::{
-    RESCUE, answering, from_each_point, lapin, look, ms, on_network, open, restarted, serving,
-    until, until_by, wait,
-};
+use common::{RESCUE, in_parallel, lapin, ms, on_network, open, restarted, serving, until, wait};
 use nabemu::crypto::crc32;
 use nabemu::metal;
 use nabemu::soc::ResetCause;
@@ -31,13 +28,30 @@ fn with_another_core(image: &[u8]) -> Vec<u8> {
     other
 }
 
-/// `image` served a bytecode that flashes `new`, run to its restart;
-/// and its flash before.
-fn flashed(image: &[u8], new: &[u8]) -> (Machine, Vec<u8>) {
+/// `image` served a bytecode that flashes `new`, run to its restart.
+fn flashed(image: &[u8], new: &[u8]) -> Machine {
     let mut m = serving(image, &metal::flash_firmware(new));
-    let before = m.soc.flash.clone();
     until(&mut m, 60_000, "the restart", restarted);
-    (m, before)
+    m
+}
+
+/// `image` served a bytecode that flashes `new`, which is refused:
+/// nothing written, no restart, and the bytecode goes on (it prints
+/// 4243 once `flashFirmware` gives the image back), as from r3's
+/// `sysFlash` refusing one. lapin used to restart.
+fn refused(image: &[u8], new: &[u8]) {
+    let mut m = serving(image, &metal::flash_firmware_then_print(new, 4243));
+    let before = m.soc.flash.clone();
+    until(&mut m, 60_000, "the bytecode going on", |m| {
+        m.console().contains("4243")
+    });
+    assert_eq!(m.events, [], "restarted");
+    assert_eq!(
+        m.soc.flash_erases + m.soc.flash_programs,
+        0,
+        "something written"
+    );
+    assert!(m.soc.flash == before, "the flash changed");
 }
 
 /// The stick gone from under a running rabbit: its control transfers
@@ -66,30 +80,12 @@ fn a_stick_that_stops_answering_never_freezes_the_rabbit() {
 
 /// A file cut inside the rescue core, sent as a firmware: refused with
 /// nothing erased (it used to rewrite the whole flash from sector 0).
-/// The rabbit boots to its request once: each file is the answer to it.
 #[test]
 fn an_image_cut_short_is_refused_with_nothing_erased() {
     let Some(image) = lapin() else { return };
-    let cuts = [8192, RESCUE, RESCUE + 4096];
-    let flashing = |cut: usize| metal::boot_response(&metal::flash_firmware(&image[..cut]));
-    let mut m = serving(&image, &metal::flash_firmware(&image[..cuts[0]]));
-    let before = m.soc.flash.clone();
-    let looks = |m: &mut Machine| look(m, 60_000, 20, "the restart", restarted);
-    let asked = |m: &Machine, _| !m.lan.as_ref().unwrap().requests.is_empty();
-    let runs = from_each_point(&mut m, &cuts, looks, asked, |from, cut| {
-        let mut m = from.resume_serving(answering(flashing(cut)));
-        until_by(&mut m, 60_000, 20, "the restart", restarted);
-        (
-            m.events[0].clone(),
-            m.soc.flash_erases,
-            m.soc.flash == before,
-        )
+    in_parallel([8192, RESCUE, RESCUE + 4096], |cut| {
+        refused(&image, &image[..cut])
     });
-    for (cut, (event, erases, kept)) in cuts.into_iter().zip(runs) {
-        assert_eq!(event, Event::Reset(ResetCause::Watchdog), "cut at {cut}");
-        assert_eq!(erases, 0, "cut at {cut}: something erased");
-        assert!(kept, "cut at {cut}: the flash changed");
-    }
 }
 
 /// A whole image with a rescue core other than the one in place,
@@ -100,8 +96,7 @@ fn a_new_rescue_core_that_is_damaged_is_refused() {
     let Some(image) = lapin() else { return };
     let mut other = with_another_core(&image);
     other[RESCUE - 8..RESCUE - 4].copy_from_slice(b"LAPU");
-    let (m, _) = flashed(&image, &other);
-    assert_eq!(m.soc.flash_erases, 0, "something erased");
+    refused(&image, &other);
 }
 
 /// `image` with another rescue core, whole, its trailer's magic `magic`.
@@ -121,9 +116,7 @@ fn with_another_whole_core(image: &[u8], magic: &[u8; 4]) -> Vec<u8> {
 #[test]
 fn an_ordinary_image_with_another_rescue_core_is_refused() {
     let Some(image) = lapin() else { return };
-    let (m, before) = flashed(&image, &with_another_whole_core(&image, b"LAPR"));
-    assert_eq!(m.soc.flash_erases, 0, "something erased");
-    assert!(m.soc.flash == before, "the flash changed");
+    refused(&image, &with_another_whole_core(&image, b"LAPR"));
 }
 
 /// The same, marked to replace the core ("LAPU"): the whole flash
@@ -132,7 +125,7 @@ fn an_ordinary_image_with_another_rescue_core_is_refused() {
 fn a_new_rescue_core_marked_for_update_is_written() {
     let Some(image) = lapin() else { return };
     let other = with_another_whole_core(&image, b"LAPU");
-    let (m, _) = flashed(&image, &other);
+    let m = flashed(&image, &other);
     assert!(
         m.soc.flash[..other.len()] == other[..],
         "the new image in place"
@@ -206,9 +199,7 @@ fn a_cut_image_from_another_build_is_refused() {
     let mut cut = image[..8192].to_vec();
     // The reset vector's literal: the core's code laid out otherwise.
     cut[0x20] ^= 0x04;
-    let (m, before) = flashed(&image, &cut);
-    assert_eq!(m.soc.flash_erases, 0, "something erased");
-    assert!(m.soc.flash == before, "the flash changed");
+    refused(&image, &cut);
 }
 
 mod rescue_network {

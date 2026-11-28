@@ -29,7 +29,8 @@ loop {
 what the C main loop does: the loop callback, then for 50 ms the
 codec, the recorder and received frames (`net_pending`, `net_take`,
 which run the bytecode's network callback), and `net_timer` every
-fourth turn. `reboot` and `flash_firmware` do not return.
+fourth turn. `reboot` does not return, nor `flash_firmware` but on an
+image the board refuses.
 
 ## How it is checked
 

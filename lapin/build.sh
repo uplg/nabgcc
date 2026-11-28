@@ -70,7 +70,7 @@ core = rescue + b'\xff' * (size - 8 - len(rescue))
 core += struct.pack('<II', 0x5250414C, zlib.crc32(core) & 0xFFFFFFFF)
 open(sys.argv[2], 'wb').write(core)
 PY
-rescue_len=$(wc -c < ../target/rescue.bin)
+rescue_len=$(($(wc -c < ../target/rescue.bin)))
 if $refreeze; then
     cp ../target/rescue-core.bin ../rescue/core.bin
     # Where its functions lie, for a console's addresses on a rabbit.
@@ -135,9 +135,9 @@ for image in ../target/*-full.bin ../target/lapin-core-update.bin; do
     [ -f "$image" ] && echo "$(wc -c < "$image") $image"
 done
 
-# The first image, which the C firmware (r3) writes once, as the server
-# sends it to a rabbit that still runs it: the same rescue core, then the
-# application packed (../pack, src/boot.rs). r3 writes the flash with its
-# watchdog unfed; this is short enough for its slowest flash.
-(cd .. && cargo run -q --profile host -p lapin-pack -- target/lapin-full.bin target/lapin-first.bin)
+# The first flash, from the C firmware (r3), takes lapin-full.bin too:
+# r3 is handed the rescue core alone and the core writes the rest
+# (src/boot.rs, image_in_ram).
+full=$(($(wc -c < ../target/lapin-full.bin)))
+echo "lapin-full.bin: $full bytes of the $((124 * 1024)) below the settings, $((124 * 1024 - full)) free"
 echo "rescue core: $rescue_len bytes of its $((20 * 1024 - 8)) (as built from these sources)"

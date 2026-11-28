@@ -31,13 +31,15 @@
 //! out then take it only from an image built `--core-update`
 //! ([`update_plan`]).
 //!
-//! The first image, which the C firmware writes once (`lapin-first.bin`,
-//! from `lapin/pack`), is the same rescue core followed by the
-//! application packed (`lapin_core::pack`, about two thirds of its
-//! size), so that the C firmware's write, with the watchdog unfed, is
-//! short. At its first start the rescue core finds no application but
-//! the packed one ([`packed_app`]), unpacks it into the external RAM,
-//! checks it, and writes it (`rescue::install_packed`).
+//! The first flash, from the C firmware (r3), sends it `lapin-full.bin`
+//! too, but has it write the rescue core alone: r3 writes the flash
+//! with its watchdog unfed, and the core's five sectors take it half a
+//! second where the whole image takes two. r3 restarts by a watchdog
+//! reset, which leaves the external RAM as it was, the whole image in
+//! its bytecode's heap; at its first start the rescue core finds no
+//! application in the flash but that image in the external RAM, behind
+//! a copy of its own bytes ([`image_in_ram`]), checks it, and writes the
+//! application (`rescue::install_from_ram`).
 //!
 //! The two share four words at the bottom of the internal RAM, which
 //! neither one's startup clears: see [`Slots`].
@@ -164,11 +166,11 @@ impl Slots {
     }
 }
 
-/// CRC-32 (`lapin_core::pack::crc32`), the watchdog fed every 4 KB: the
+/// CRC-32 (`lapin_core::crc::crc32`), the watchdog fed every 4 KB: the
 /// words of `data` a load each (the flash and the RAM take an aligned
 /// word in one access), the odd bytes at its ends one by one.
 pub fn crc32(data: &[u8]) -> u32 {
-    use lapin_core::pack::{crc_bytes, crc_table, crc_words};
+    use lapin_core::crc::{crc_bytes, crc_table, crc_words};
     let table = crc_table();
     // SAFETY: any four bytes are a `u32`; `align_to` gives the words
     // only where they are aligned.
@@ -209,21 +211,55 @@ pub fn installed_app() -> Option<u32> {
     word(flash, 12)
 }
 
-/// The packed application of a first image (`lapin-first.bin`), in the
-/// application's place, if its header and its CRC check: the stream,
-/// the unpacked length and CRC-32.
-pub fn packed_app() -> Option<(&'static [u8], usize, u32)> {
-    use lapin_core::pack::{HEADER_LEN, MAGIC};
-    let flash = installed_area();
-    if word(flash, 0)? != MAGIC {
-        return None;
+/// The external RAM: 1 MB of static RAM on the board's bus, which a
+/// watchdog reset leaves as it was (only a power cut loses it).
+const XRAM: usize = 0xD000_0000;
+const XRAM_SIZE: usize = 1024 * 1024;
+
+/// A whole image left in the external RAM whose rescue core is the one
+/// in place, its application whole: where the image starts, and the
+/// application's length. The C firmware's bytecode heap (from
+/// 0xD001_0000) keeps the image it was sent there while it writes the
+/// rescue core alone and restarts; the lowest one found is taken.
+///
+/// Every word of the external RAM is looked at, for the core's first
+/// one (about 0.2 s, the watchdog fed); a match is compared with the
+/// core in the flash, its bytes before the trailer as [`update_plan`]
+/// compares them, and only then is its application's CRC computed. A
+/// string of the C firmware's heap starts on a word, so the image does.
+///
+/// Read before this core uses any of the external RAM itself: its
+/// buffers there are not touched before the rescue network comes up.
+pub fn image_in_ram() -> Option<(usize, usize)> {
+    // SAFETY: the external RAM is mapped (the bus is set up by
+    // `board::init`) and nothing in this core holds a reference into
+    // it yet; read as words, as the C firmware left them.
+    let ram = unsafe { core::slice::from_raw_parts(XRAM as *const u32, XRAM_SIZE / 4) };
+    // SAFETY: the flash is mapped and word aligned; see installed_rescue.
+    let core = unsafe { core::slice::from_raw_parts(flash::BASE as *const u32, RESCUE_SIZE / 4) };
+    let before_trailer = &core[..(RESCUE_SIZE - 8) / 4];
+    let last = (XRAM_SIZE - RESCUE_SIZE - HEADER_LEN) / 4;
+    for (i, chunk) in ram[..last].chunks(0x1_0000).enumerate() {
+        crate::watchdog::feed();
+        for (j, &w) in chunk.iter().enumerate() {
+            let at = i * 0x1_0000 + j;
+            if w != core[0] || ram[at..at + before_trailer.len()] != *before_trailer {
+                continue;
+            }
+            let start = XRAM + 4 * at;
+            // SAFETY: inside the external RAM, as above.
+            let app = unsafe {
+                core::slice::from_raw_parts(
+                    (start + RESCUE_SIZE) as *const u8,
+                    XRAM + XRAM_SIZE - start - RESCUE_SIZE,
+                )
+            };
+            if let Some(len) = check_app(app) {
+                return Some((start, len));
+            }
+        }
     }
-    let stream = flash.get(HEADER_LEN..HEADER_LEN.checked_add(word(flash, 4)? as usize)?)?;
-    let len = word(flash, 8)? as usize;
-    if !(HEADER_LEN..=APP_END - APP_BASE).contains(&len) || crc32(stream) != word(flash, 16)? {
-        return None;
-    }
-    Some((stream, len, word(flash, 12)?))
+    None
 }
 
 /// The application's place in the flash, as it is.

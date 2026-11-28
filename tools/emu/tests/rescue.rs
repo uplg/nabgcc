@@ -7,9 +7,9 @@
 mod common;
 
 use common::{
-    RESCUE, first_then_4242, from_each_point, lapin, lapin_first, lapin_target, look, on_network,
-    open, page, phone_on_the_rescue_network, rescue_network_up, restarted, serve_first, until,
-    until_by, wait, without_application,
+    RESCUE, first_then_4242, from_each_point, lapin, lapin_target, look, on_network, open, page,
+    phone_on_the_rescue_network, rescue_network_up, restarted, serve_first, until, until_by, wait,
+    without_application,
 };
 use nabemu::soc::ResetCause;
 use nabemu::{Event, Machine, metal};
@@ -64,18 +64,37 @@ fn an_update_that_brings_the_same_rescue_core_rewrites_the_application_alone() {
     runs_the_next_bytecode(&mut m, "the new application running");
 }
 
-/// The first image is for r3 only: sent to a rabbit that runs lapin, it
-/// is refused (its application is packed), nothing written, and the
-/// rabbit goes on.
+/// The rescue core alone, as garenne hands it to `flashFirmware` first
+/// (what r3 writes on the first flash): refused, nothing written, no
+/// restart, and the bytecode goes on, as from r3's `sysFlash` refusing
+/// an image. It used to restart the rabbit.
 #[test]
-fn the_first_image_sent_to_a_lapin_rabbit_is_refused() {
-    let (Some(image), Some(first)) = (lapin(), lapin_first()) else {
+fn the_rescue_core_alone_is_refused_and_the_bytecode_goes_on() {
+    let Some(image) = lapin() else { return };
+    let update = metal::flash_firmware_then_print(&image[..RESCUE], 4243);
+    let mut m = rabbit(&image, &update);
+    until(&mut m, 60_000, "the bytecode going on", |m| {
+        m.console().contains("4243")
+    });
+    assert_eq!(m.events, [], "restarted");
+    let ops = m.soc.flash_erases + m.soc.flash_programs;
+    assert_eq!(ops, 0, "something written");
+}
+
+/// What garenne does with a lapin image, on a rabbit that runs lapin:
+/// the core alone refused, then the whole image (here the self-test's,
+/// behind the same core) written as any update, the application alone.
+#[test]
+fn garennes_two_calls_update_a_lapin_rabbit() {
+    let Some(image) = lapin() else { return };
+    let Some(other) = lapin_target("selftest-full.bin") else {
         return;
     };
-    let mut m = rabbit(&image, &metal::flash_firmware(&first));
+    let mut m = rabbit(&image, &metal::flash_core_then_image(&other, RESCUE));
     until(&mut m, 60_000, "the restart", restarted);
-    assert_eq!(m.soc.flash_erases, 0, "something written");
-    runs_the_next_bytecode(&mut m, "the application back");
+    assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
+    assert_eq!(m.soc.flash[..other.len()], other[..], "the update in place");
+    assert_eq!(m.soc.flash_sector_erases[..5], [0; 5], "the core rewritten");
 }
 
 #[test]
