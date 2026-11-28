@@ -113,6 +113,15 @@ Done since:
 Open:
 
 1. **cargo-mutants** only on Léonard's go; nose gates the code it adds.
+2. **The sound conversions** are still far slower than r3's, a call for
+   each byte and Thumb code: alaw2wav of 25 KB 118 ms (r3 15), adp2wav
+   of 64 blocks 247 ms (r3 11), so a bytecode converting 140 KB of
+   ADPCM at once would be bitten where r3 is not (the boot bytecode
+   converts a block at a time). Inline ARM accessors brought them to 42
+   and 99 ms for 374 bytes of the first image's margin: not taken.
+3. **The watchdog is fed every 256 instructions**, r3 before each one:
+   several heavy natives in a row add up unfed on lapin (the "long
+   strings" scenario: 691 ms, r3 332).
 
 ## Things worth knowing before continuing
 
@@ -128,7 +137,14 @@ machine are built at opt-level 2 for speed (about 7 KB between them).
 loop of 500 000 opcodes, 0.68 s against 1.26 s on `fib 20`
 (`tests/lapin.rs` fails past 70 % of the C's time). Its hot loop is ARM
 code (`#[instruction_set(arm::a32)]`): Thumb's eight registers could
-not hold the machine's state.
+not hold the machine's state. So are the natives that go through a
+string a byte at a time (strfind, vstrcmp and strcmp, netChk, crypt):
+through a call for each byte they took two to ten times the C's time,
+and a strfind r3 does in a second bit lapin's watchdog; they now read a
+string that lies in the memory with no check for each byte, and beat
+r3 or match it (`tests/versus.rs`, "long strings": strfind 152 ms
+against 163, vstrcmp of 100 KB 54 against 63, netChk 13 against 17,
+crypt 92 against 88).
 
 **Limits.** `tools/emu/tests/limits.rs` measures, under the heaviest
 work (WPA3 with garenne and rekeys, the setup page deriving a key, the

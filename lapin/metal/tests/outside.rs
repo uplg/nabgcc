@@ -59,3 +59,37 @@ fn a_block_running_past_the_end_is_moved_down_with_its_words_inside() {
     let after = mark_after(true);
     assert!(after < before, "at {after}, was at {before}");
 }
+
+/// The natives that go through a string with no check for each byte
+/// when it lies in the memory, on one whose forged size runs 2 MB past
+/// its start: byte by byte then, reading zero past the end. The needle,
+/// global 1, is the block after the string's, 32 bytes on.
+#[test]
+fn natives_on_a_string_running_past_the_end() {
+    const LONG: i32 = 2_000_000;
+    let mut f = Fun::new(0, 0);
+    f.b(GETGLOBALB, 0).int(-3).op(ADD).int(0).int(LONG << 7);
+    f.op(STORE).op(DROP);
+    // strfind from the start, strfindrev from the end (nil).
+    for o in [STRFIND, STRFINDREV] {
+        f.b(GETGLOBALB, 0);
+        if o == STRFIND {
+            f.int(0);
+        } else {
+            f.op(NIL_);
+        }
+        f.b(GETGLOBALB, 1).int(0).op(NIL_).op(o).show();
+    }
+    f.b(GETGLOBALB, 0).int(0).b(GETGLOBALB, 0).int(0).op(NIL_);
+    f.op(VSTRCMP).show();
+    f.b(GETGLOBALB, 0).b(GETGLOBALB, 0).op(STRCMP).show();
+    f.b(GETGLOBALB, 0).int(0).op(NIL_).int(0).op(NETCHK).show();
+    f.op(NIL_).op(RET);
+    let mut mem = memory();
+    let mut vm = Vm::new(Board::default(), &mut mem);
+    vm.boot(&bytecode(&[b"sixteen bytes...", b"LAPIN-NEEDLE"], &[&f]));
+    let console = String::from_utf8(vm.into_host().console).unwrap();
+    let said: Vec<&str> = console.lines().collect();
+    assert_eq!(said[..4], ["32", "32", "0", "0"], "{console}");
+    assert_eq!(said.len(), 5, "{console}");
+}

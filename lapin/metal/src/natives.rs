@@ -114,6 +114,10 @@ impl<H: Host> Vm<'_, H> {
     /// the `len` bytes from `j` in `src` are in `dst`, as an integer, or
     /// nil.
     #[allow(clippy::too_many_arguments)]
+    // A byte at a time through a string: ARM code, its bytes read
+    // inline, as the hot loop of the interpreter.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    #[inline(never)]
     pub(crate) fn sys_find(
         &self,
         dst: i32,
@@ -134,15 +138,34 @@ impl<H: Host> Vm<'_, H> {
         } else if i.wrapping_add(len) > ldst {
             i = ldst - len;
         }
-        let inside = |i: i32| {
-            if forward {
-                i.wrapping_add(len) <= ldst
-            } else {
-                i >= 0
-            }
+        let heap = crate::bytes(&self.mem.heap);
+        // The needle and the places looked at (from `i` to the end, or
+        // from the start to `i`) all inside the memory: compared with no
+        // check for each byte.
+        let (from, to) = if forward {
+            (i as i64, ldst as i64)
+        } else {
+            (0, i as i64 + len as i64)
         };
-        while inside(i) {
-            if self.memcmp(dst.wrapping_add(i), src, len) == 0 {
+        let fast = len > 0
+            && from + len as i64 <= to
+            && inside(heap, dst as i64 + from, to - from)
+            && inside(heap, src as i64, len as i64);
+        while if forward {
+            i.wrapping_add(len) <= ldst
+        } else {
+            i >= 0
+        } {
+            let at = dst.wrapping_add(i);
+            let found = if fast {
+                let p = heap.as_ptr();
+                // SAFETY: `fast`: the `len` bytes at `at` and at `src` are
+                // in the heap.
+                unsafe { same(p.add(at as usize), p.add(src as usize), len as usize) }
+            } else {
+                memcmp(heap, at, src, len) == 0
+            };
+            if found {
                 return int(i);
             }
             i += if forward { 1 } else { -1 };
@@ -152,16 +175,25 @@ impl<H: Host> Vm<'_, H> {
 
     /// `memcmp` as newlib returns it: the difference of the first bytes
     /// that differ.
+    // A byte at a time through a string: ARM code, its bytes read
+    // inline, as the hot loop of the interpreter.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    #[inline(never)]
     pub(crate) fn memcmp(&self, a: i32, b: i32, len: i32) -> i32 {
-        let mut i = 0;
-        while i < len {
-            let (x, y) = (self.b(a.wrapping_add(i)), self.b(b.wrapping_add(i)));
-            if x != y {
-                return x as i32 - y as i32;
+        let heap = crate::bytes(&self.mem.heap);
+        // Both inside the memory: no check for each byte.
+        if inside(heap, a as i64, len as i64) && inside(heap, b as i64, len as i64) {
+            let p = heap.as_ptr();
+            for k in 0..len as usize {
+                // SAFETY: the `len` bytes at `a` and at `b` are in the heap.
+                let (x, y) = unsafe { (*p.add(a as usize + k), *p.add(b as usize + k)) };
+                if x != y {
+                    return x as i32 - y as i32;
+                }
             }
-            i += 1;
+            return 0;
         }
-        0
+        memcmp(heap, a, b, len)
     }
 
     /// `sysStrgetword`: a big-endian 16-bit word.
@@ -350,6 +382,10 @@ impl<H: Host> Vm<'_, H> {
     /// `sysCrypt` (`encode8`), or `sysUncrypt` (`decode8`) to `decode`:
     /// each byte changed by the key the clear byte before it leaves.
     #[allow(clippy::too_many_arguments)]
+    // A byte at a time through a string: ARM code, its bytes read
+    // inline, as the hot loop of the interpreter.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    #[inline(never)]
     pub(crate) fn crypt(
         &mut self,
         src: i32,
@@ -363,28 +399,23 @@ impl<H: Host> Vm<'_, H> {
         if index < 0 || index.wrapping_add(len) > lsrc || len <= 0 {
             return -1;
         }
-        let (mut key, alpha) = (key as u8, alpha as u8);
-        for k in 0..len {
-            let at = src + index + k;
-            let v = self.b(at);
-            let (out, clear) = if decode {
-                let d = v.wrapping_sub(alpha).wrapping_mul(key);
-                (d, d)
-            } else {
-                (
-                    alpha.wrapping_add(v.wrapping_mul(INV8[(key >> 1) as usize])),
-                    v,
-                )
-            };
-            self.set_b(at, out);
-            key = clear.wrapping_add(clear).wrapping_add(1);
+        let heap = crate::bytes_mut(&mut self.mem.heap);
+        let at = src + index;
+        // One loop for each way: deciding it at each byte cost a fifth.
+        if decode {
+            crypt_bytes::<true>(heap, at, len, key as u8, alpha as u8)
+        } else {
+            crypt_bytes::<false>(heap, at, len, key as u8, alpha as u8)
         }
-        key as i32
     }
 
     /// `netChk`: the Internet checksum, carried on from `v`. Words are
     /// read little-endian as the ARM7 loads them; from an odd address it
     /// loads the halfword below, rotated by a byte across the register.
+    // A byte at a time through a string: ARM code, its bytes read
+    // inline, as the hot loop of the interpreter.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    #[inline(never)]
     pub(crate) fn net_chk(&self, src: i32, index: i32, mut len: i32, lsrc: i32, v: u32) -> u32 {
         if index < 0 {
             return v;
@@ -395,17 +426,41 @@ impl<H: Host> Vm<'_, H> {
         if len <= 0 {
             return v;
         }
+        let heap = &self.mem.heap;
         let mut p = src + index;
         let mut v = ((v << 8) & 0xff00).wrapping_add((v >> 8) & 0xff);
         while len > 1 {
+            // Whole words from an aligned address, all in the memory:
+            // both halfwords of each at once, with no check for each.
+            if p & 3 == 0 && p >= 0 && len >= 4 {
+                let (w, n) = ((p >> 2) as usize, (len >> 2) as usize);
+                if w + n <= heap.len() {
+                    for k in 0..n {
+                        // SAFETY: the `n` words from `w` are in the heap.
+                        let x = unsafe { *heap.as_ptr().add(w + k) } as u32;
+                        v = v.wrapping_add(x & 0xffff).wrapping_add(x >> 16);
+                    }
+                    p += 4 * n as i32;
+                    len -= 4 * n as i32;
+                    continue;
+                }
+            }
+            // Its two bytes are in the same word, in the memory or out.
             let even = p & !1;
-            let half = self.b(even) as u32 | (self.b(even + 1) as u32) << 8;
-            v = v.wrapping_add(half.rotate_right((p as u32 & 1) * 8));
+            let word = heap.get((even >> 2) as usize).map_or(0, |w| *w as u32);
+            let half = (word >> ((even & 2) * 8)) & 0xffff;
+            // Rotated by a byte: not `rotate_right`, a Thumb function
+            // that is not inlined here.
+            v = v.wrapping_add(if p & 1 != 0 {
+                half >> 8 | (half & 0xff) << 24
+            } else {
+                half
+            });
             p += 2;
             len -= 2;
         }
         if len != 0 {
-            v = v.wrapping_add(self.b(p) as u32);
+            v = v.wrapping_add(byte(crate::bytes(heap), p) as u32);
         }
         v = (v >> 16).wrapping_add(v & 0xffff);
         v = (v >> 16).wrapping_add(v & 0xffff);
@@ -622,6 +677,91 @@ pub(crate) fn cstr(heap: &[u8], at: i32) -> &[u8] {
     let rest = heap.get(start..).unwrap_or(&[]);
     let n = rest.iter().position(|&c| c == 0).unwrap_or(rest.len());
     &rest[..n]
+}
+
+/// The byte at `at` of the heap, zero outside it: [`Vm::b`] inline, for
+/// the natives that go through a string a byte at a time (a call for
+/// each byte made them several times slower than the C). In ARM code
+/// as they are: a Thumb function is not inlined into ARM code.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[inline(always)]
+fn byte(heap: &[u8], at: i32) -> u8 {
+    match heap.get(at as usize) {
+        Some(v) => *v,
+        None => 0,
+    }
+}
+
+/// `memcmp` on the heap's bytes, inline (in ARM code, as [`byte`]).
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[inline(always)]
+fn memcmp(heap: &[u8], a: i32, b: i32, len: i32) -> i32 {
+    let mut i = 0;
+    while i < len {
+        let (x, y) = (byte(heap, a.wrapping_add(i)), byte(heap, b.wrapping_add(i)));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Whether the `n` bytes at `a` and at `b` are the same, as the C's
+/// `mystrcmp` compares them: no check for each byte.
+///
+/// # Safety
+/// `[a, a + n)` and `[b, b + n)` are bytes of the heap.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[inline(always)]
+unsafe fn same(a: *const u8, b: *const u8, n: usize) -> bool {
+    let mut k = 0;
+    while k < n {
+        // SAFETY: `k < n`, inside both ranges.
+        if unsafe { *a.add(k) != *b.add(k) } {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// `crypt`'s loop, `DECODE` or not, on the `len` bytes at `at`: the key
+/// it leaves.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[inline(always)]
+fn crypt_bytes<const DECODE: bool>(
+    heap: &mut [u8],
+    at: i32,
+    len: i32,
+    mut key: u8,
+    alpha: u8,
+) -> i32 {
+    for k in 0..len {
+        let at = at + k;
+        let v = byte(heap, at);
+        let (out, clear) = if DECODE {
+            let d = v.wrapping_sub(alpha).wrapping_mul(key);
+            (d, d)
+        } else {
+            (
+                alpha.wrapping_add(v.wrapping_mul(INV8[(key >> 1) as usize])),
+                v,
+            )
+        };
+        if let Some(b) = heap.get_mut(at as usize) {
+            *b = out;
+        }
+        key = clear.wrapping_add(clear).wrapping_add(1);
+    }
+    key as i32
+}
+
+/// Whether the `len` bytes at `at` are all in the heap.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[inline(always)]
+fn inside(heap: &[u8], at: i64, len: i64) -> bool {
+    at >= 0 && len >= 0 && at + len <= heap.len() as i64
 }
 
 /// The bytes `[at, at + len)` of the heap, if they all are in it.
