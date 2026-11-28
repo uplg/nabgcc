@@ -306,30 +306,26 @@ impl<H: Host> Vm<'_, H> {
     }
 
     /// `sysListswitch`: the value paired with `key` in a list of pairs.
-    pub(crate) fn listswitch(&self, mut p: i32, key: i32) -> i32 {
-        while p != NIL {
-            #[cfg(feature = "walk")]
-            self.host.walk();
-            let q = val(self.fetch(p, 0));
-            if q != NIL && self.fetch(q, 0) == key {
-                return self.fetch(q, 1);
-            }
-            p = val(self.fetch(p, 1));
-        }
-        NIL
+    pub(crate) fn listswitch(&self, p: i32, key: i32) -> i32 {
+        self.paired(p, |_, k| k == key)
     }
 
     /// `sysListswitchstr`: the same, keys compared as C strings.
-    pub(crate) fn listswitchstr(&self, mut p: i32, key: i32) -> i32 {
+    pub(crate) fn listswitchstr(&self, p: i32, key: i32) -> i32 {
+        self.paired(p, |vm, k| {
+            let r = val(k);
+            r != NIL && vm.cstr(Self::start_bin(r)) == vm.cstr(key)
+        })
+    }
+
+    /// The value of the first pair of the list `p` whose key `is_it`.
+    fn paired(&self, mut p: i32, is_it: impl Fn(&Self, i32) -> bool) -> i32 {
         while p != NIL {
             #[cfg(feature = "walk")]
             self.host.walk();
             let q = val(self.fetch(p, 0));
-            if q != NIL {
-                let r = val(self.fetch(q, 0));
-                if r != NIL && self.cstr(Self::start_bin(r)) == self.cstr(key) {
-                    return self.fetch(q, 1);
-                }
+            if q != NIL && is_it(self, self.fetch(q, 0)) {
+                return self.fetch(q, 1);
             }
             p = val(self.fetch(p, 1));
         }
