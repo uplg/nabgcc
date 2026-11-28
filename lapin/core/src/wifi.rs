@@ -503,10 +503,13 @@ pub struct Station {
     next_offer: usize,
     /// The offer of the network being joined, as known when joining
     /// (`bss_known`: the scan saw it); and the one an authenticated
-    /// message 3 showed, which beats the scan's for that network.
+    /// message 3 showed, which beats the scan's for that network
+    /// (`learned_used`: the attempt under way went by it, and has seen
+    /// no checked message 3 yet).
     bss: Offer,
     bss_known: bool,
     learned: Option<Offer>,
+    learned_used: bool,
     /// The replay counter of the message 1 being answered: not the
     /// last one checked (`replay`), message 1 carries no integrity code.
     msg1_replay: [u8; 8],
@@ -742,6 +745,7 @@ impl Station {
             bss: Offer::NONE,
             bss_known: false,
             learned: None,
+            learned_used: false,
             msg1_replay: [0; 8],
             snonce: [0; 32],
             renew_snonce: true,
@@ -1182,11 +1186,17 @@ impl Station {
         self.sae_job = None;
         self.retry_assoc_at = None;
         // What an authenticated message 3 showed of this network beats
-        // what a scan heard, which anyone can forge or crowd out.
-        let offer = self
-            .learned
-            .filter(|o| same(&o.bssid, bssid))
-            .or_else(|| self.offers.iter().find(|o| same(&o.bssid, bssid)).copied());
+        // what a scan heard, which anyone can forge or crowd out; until
+        // an attempt that went by it gets no checked message 3: the
+        // network has changed its offer (WPA3 dropped, say), and a
+        // downgrade the scan was made to show would still show in the
+        // next message 3.
+        if self.learned_used {
+            self.learned = None;
+        }
+        let learned = self.learned.filter(|o| same(&o.bssid, bssid));
+        self.learned_used = learned.is_some();
+        let offer = learned.or_else(|| self.offers.iter().find(|o| same(&o.bssid, bssid)).copied());
         self.bss_known = offer.is_some();
         self.bss = offer.unwrap_or(Offer {
             bssid: *bssid,
@@ -2486,6 +2496,7 @@ impl Station {
     fn same_offer(&mut self, plain: &[u8]) -> bool {
         let offer = Offer::from_elements(self.bssid, plain);
         self.learned = Some(offer);
+        self.learned_used = false;
         if self.bss_known {
             let announced = if self.is_wpa1() {
                 self.bss.wpa_digest
@@ -3700,6 +3711,51 @@ mod tests {
         s.password_len = 8;
         message_3_offering_wpa3_ends_the_attempt(&mut s, &mut air);
         assert!(s.learned.is_some_and(|o| o.rsn.is_some()));
+    }
+
+    /// What a message 3 showed of a network (WPA2 and WPA3, here) beat
+    /// the scan for ever: once the router offered WPA2 alone, the
+    /// station kept running a password exchange no one answered, and
+    /// never joined again. An attempt that used it and got no checked
+    /// message 3 now forgets it: the next goes by the scan, whose
+    /// downgrade message 3 would still show.
+    #[test]
+    fn what_message_3_showed_goes_once_an_attempt_with_it_fails() {
+        let mut s = Station::new();
+        s.learned = Some(Offer {
+            bssid: AP,
+            rsn: rsn_suites(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0]),
+            ..Offer::default()
+        });
+        s.offers[0] = Offer::from_elements(AP, &AP_RSN);
+        let mut air = Air::default();
+        let mut algorithms = Vec::new();
+        for _ in 0..3 {
+            air.sent.clear();
+            s.state = State::Idle;
+            s.auth(
+                &mut air,
+                b"Terrier",
+                &AP,
+                &AP,
+                6,
+                1,
+                false,
+                CRYPT_WPA2 | 0x09,
+                &[0; 32],
+                b"carotte1",
+            );
+            while air.sent.is_empty() {
+                s.poll(&mut air);
+            }
+            algorithms.push(le16(&air.sent[0], 24));
+            for _ in 0..=AUTH_TIMEOUT {
+                s.tick(&mut air);
+            }
+            assert_eq!(s.state, State::Idle);
+        }
+        // SAE, as message 3 said, then the scan's PSK.
+        assert_eq!(algorithms, [3, 0, 0]);
     }
 
     /// The access point sends message 1 again (message 2 lost): the
