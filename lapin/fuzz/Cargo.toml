@@ -55,13 +55,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "pack"
-path = "fuzz_targets/pack.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "vm"
 path = "fuzz_targets/vm.rs"
 test = false

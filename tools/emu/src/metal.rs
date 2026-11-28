@@ -22,6 +22,7 @@ pub const OP_RFID_READ: u8 = 148;
 pub const OP_RFID_WRITE: u8 = 149;
 pub const OP_DROP: u8 = 5;
 pub const OP_FLASH_FIRMWARE: u8 = 143;
+pub const OP_STRSUB: u8 = 70;
 
 /// Start of a function taking no argument and using no local.
 pub const FUNCTION_HEADER: [u8; 3] = [0, 0, 0];
@@ -68,14 +69,49 @@ pub fn print_number(number: i32) -> Vec<u8> {
     bytecode(&[], &f)
 }
 
+/// `flashFirmware` on the string at the top of the stack, with the two
+/// magic numbers it demands.
+fn flash_call(f: &mut Vec<u8>) {
+    f.extend(int(0x13FB_6754));
+    f.extend(int(0x0407_FE58));
+    f.push(OP_FLASH_FIRMWARE);
+}
+
 /// A program that writes `image` over the firmware and reboots.
 pub fn flash_firmware(image: &[u8]) -> Vec<u8> {
     let mut f = FUNCTION_HEADER.to_vec();
     f.extend([OP_GETGLOBALB, 0]);
-    // The two magic numbers `OPflashFirmware` demands.
-    f.extend(int(0x13FB_6754));
-    f.extend(int(0x0407_FE58));
-    f.extend([OP_FLASH_FIRMWARE, OP_RET]);
+    flash_call(&mut f);
+    f.push(OP_RET);
+    bytecode(&[image], &f)
+}
+
+/// The same, then, if the firmware refused `image` and gave it back,
+/// `number` printed on the serial console: the bytecode went on.
+pub fn flash_firmware_then_print(image: &[u8], number: i32) -> Vec<u8> {
+    let mut f = FUNCTION_HEADER.to_vec();
+    f.extend([OP_GETGLOBALB, 0]);
+    flash_call(&mut f);
+    f.push(OP_DROP);
+    f.extend(int(number));
+    f.extend([OP_IECHOLN, OP_RET]);
+    bytecode(&[image], &f)
+}
+
+/// What garenne does with a lapin image (clapier's `garenne/fw.mtl`):
+/// `flashFirmware` handed the image's first `core` bytes, its rescue
+/// core, alone (`strsub`), which r3 writes before it restarts and
+/// lapin refuses; then, if that came back, the whole image.
+pub fn flash_core_then_image(image: &[u8], core: usize) -> Vec<u8> {
+    let mut f = FUNCTION_HEADER.to_vec();
+    f.extend([OP_GETGLOBALB, 0]);
+    f.extend(int(0));
+    f.extend(int(core as i32));
+    f.push(OP_STRSUB);
+    flash_call(&mut f);
+    f.extend([OP_DROP, OP_GETGLOBALB, 0]);
+    flash_call(&mut f);
+    f.push(OP_RET);
     bytecode(&[image], &f)
 }
 

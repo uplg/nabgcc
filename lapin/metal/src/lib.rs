@@ -218,9 +218,11 @@ pub trait Host {
     /// `offset`.
     fn settings_write(&mut self, offset: u32, data: &[u8]);
     /// `flash_uc`: write a new firmware over the old one and reset; it
-    /// does not come back.
+    /// does not come back, unless the board refuses the image (checks
+    /// of its own beyond the C firmware's): then nothing is written and
+    /// the bytecode goes on, as from the C's `sysFlash` refusing one.
     /// Called only for an image that passed the C firmware's checks.
-    fn flash_firmware(&mut self, image: &[u8]) -> !;
+    fn flash_firmware(&mut self, image: &[u8]);
     /// `reset_uc`: it does not come back.
     fn reboot(&mut self) -> !;
 

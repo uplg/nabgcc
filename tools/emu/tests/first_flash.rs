@@ -1,21 +1,24 @@
 //! The first flash of lapin over the air: r3 (the C firmware a rabbit
 //! runs) writes the image it is sent with its own routine (`flash_uc`),
-//! which runs under the watchdog unfed; then lapin's rescue core takes
-//! over. `lapin-full.bin`, the image lapin updates itself with, is too
-//! long for that (r3 is bitten at the manual's slowest flash, and a cut
-//! early in it is fatal); `lapin-first.bin`, the rescue core then the
-//! application packed, is what the server sends an r3 rabbit, once: r3
-//! writes it well within the watchdog even at the manual's slowest, and
-//! the rescue core unpacks and writes the application at its first
-//! start. With the power cut at points all along both: what comes back.
-//! Skipped when lapin is not built.
+//! which runs under the watchdog unfed, then restarts by a watchdog
+//! reset. The server sends `lapin-full.bin`, the image lapin updates
+//! itself with; garenne has r3 write its rescue core alone (the first
+//! 20 KB, half a second) and keeps the whole image in its heap, in the
+//! external RAM, which the watchdog reset leaves as it was; at its
+//! first start the rescue core finds the image there and writes the
+//! application itself, the watchdog fed. With the power cut at points
+//! all along both writes, the watchdog biting, the flash at its slowest
+//! and the external RAM damaged: what comes back. Skipped when lapin is
+//! not built.
 
 mod common;
 
 use common::{
-    RESCUE, first_then_4242, from_each_point, lapin, lapin_first as first_image, on_network, open,
-    r3, serve_first, wait,
+    RESCUE, WATCHDOG_BUDGET_MS, find, from_each_point, garenne, garenne_log, in_parallel, lapin,
+    on_network, open, r3, serve_first, wait,
 };
+use nabemu::config::Config;
+use nabemu::lan::{Lan, Response};
 use nabemu::soc::{CLOCK_HZ, FLASH_ERASE_MAX_MS, FLASH_ERASE_MS, FLASH_PROGRAM_US, ResetCause};
 use nabemu::{Event, Machine, Snapshot, metal};
 
@@ -33,11 +36,11 @@ enum After {
 /// The watchdog's period, in ms (lapin/fw/src/watchdog.rs).
 const WATCHDOG_MS: u64 = 2097;
 
-/// Where the packed application's stream ends, from its header (five
-/// words: magic, stream length, ...).
-fn packed_end(first: &[u8]) -> usize {
-    let len = u32::from_le_bytes(first[RESCUE + 4..RESCUE + 8].try_into().unwrap());
-    RESCUE + 20 + len as usize
+/// What garenne runs with a lapin image: the rescue core alone handed
+/// to `flashFirmware` (r3 writes it and restarts), then the whole image
+/// (lapin, which refuses the core alone, takes that).
+fn migrating(image: &[u8]) -> Vec<u8> {
+    metal::flash_core_then_image(image, RESCUE)
 }
 
 /// Wait at most a minute for the rabbit to come back after `from` bytes
@@ -59,29 +62,19 @@ fn comes_back(m: &mut Machine, from: usize) -> After {
     }
 }
 
-/// r3 on its network, served the update to `image` first; `erase_ms`
-/// the flash's erase time, the power cut after `cut` flash operations.
-/// Also what r3's write was.
-fn first_flash(image: &[u8], erase_ms: u64, cut: Option<u64>) -> (Machine, After, R3) {
-    let mut m = served(image);
-    m.soc.flash_erase_ms = erase_ms;
-    m.soc.cut_power_after_flash_ops = cut;
-    after_the_write(m)
-}
-
-/// r3 on its network, served the update to `image` first, the flash
-/// with its typical timings.
-fn served(image: &[u8]) -> Machine {
+/// r3 on its network, served `update` first (a bytecode), and a program
+/// that prints 4242 after; the flash with its typical timings.
+fn served(update: &[u8]) -> Machine {
     let mut m = on_network(&r3(), open());
-    serve_first(&mut m, &metal::flash_firmware(image));
+    serve_first(&mut m, update);
     m.soc.flash_erase_ms = FLASH_ERASE_MS;
     m.soc.flash_program_us = FLASH_PROGRAM_US;
     m
 }
 
 /// The same, as `from` holds it.
-fn served_from(from: &Snapshot, image: &[u8]) -> Machine {
-    from.resume_serving(first_then_4242(&metal::flash_firmware(image)))
+fn served_from(from: &Snapshot, update: &[u8]) -> Machine {
+    from.resume_serving(common::first_then_4242(update))
 }
 
 /// One turn of the watch over r3's write: 50 ms while nothing is
@@ -99,33 +92,17 @@ fn writes(m: &mut Machine, unfed_ms: &mut u64) -> bool {
     };
     m.run_until_ms(m.soc.millis() + step);
     if m.soc.flash_first_op.is_some() {
-        *unfed_ms = (*unfed_ms).max(m.soc.watchdog_unfed() * 1000 / CLOCK_HZ);
+        *unfed_ms = (*unfed_ms).max(ms(m.soc.watchdog_unfed()));
     }
     true
 }
 
-/// From where `m` is, r3's write watched to its end (the watchdog from
-/// there), then what the rabbit is.
-fn after_the_write(mut m: Machine) -> (Machine, After, R3) {
-    let mut unfed_ms = 0;
-    while writes(&mut m, &mut unfed_ms) {}
-    assert!(!m.events.is_empty(), "the update never ended");
-    let r3 = R3 {
-        unfed_ms,
-        write_ms: write_ms(&m),
-        ops: done(&m),
-    };
-    let restarted = m.soc.uart_tx.len();
-    let after = comes_back(&mut m, restarted);
-    (m, after, r3)
-}
-
-/// The flash operations carried out so far.
-fn done(m: &Machine) -> u64 {
-    m.soc.flash_programs + m.soc.flash_erases
+fn ms(cycles: u64) -> u64 {
+    cycles * 1000 / CLOCK_HZ
 }
 
 /// r3's write, up to its restart (or the bite, or the cut).
+#[derive(Debug)]
 struct R3 {
     /// The longest the watchdog went unfed once the write began, to the
     /// millisecond.
@@ -134,9 +111,29 @@ struct R3 {
     ops: u64,
 }
 
-/// How long the write took on the board's clock.
-fn write_ms(m: &Machine) -> u64 {
-    m.soc.flash_last_op - m.soc.flash_first_op.unwrap()
+/// From where `m` is, r3's write watched to its end.
+fn r3s_write(m: &mut Machine) -> R3 {
+    let mut unfed_ms = 0;
+    while writes(m, &mut unfed_ms) {}
+    assert!(!m.events.is_empty(), "the update never ended");
+    R3 {
+        unfed_ms,
+        write_ms: m.soc.flash_last_op - m.soc.flash_first_op.unwrap(),
+        ops: done(m),
+    }
+}
+
+/// r3's write, then what the rabbit is.
+fn after_the_write(mut m: Machine) -> (Machine, After, R3) {
+    let r3 = r3s_write(&mut m);
+    let restarted = m.soc.uart_tx.len();
+    let after = comes_back(&mut m, restarted);
+    (m, after, r3)
+}
+
+/// The flash operations carried out so far.
+fn done(m: &Machine) -> u64 {
+    m.soc.flash_programs + m.soc.flash_erases
 }
 
 /// The flash's word programs and erases r3 makes for `image`: a word
@@ -150,213 +147,388 @@ fn ops(image: &[u8]) -> u64 {
     sectors + words
 }
 
-/// The power cut at sixteen points of r3 writing `image` (typical
-/// timings): after the first `i` of `parts` of its flash operations,
-/// `i` from 1 to 16, each going on from one write, uncut, at the last
-/// turn of its watch before the cut. Once the rescue core (its first
-/// 20 KB) is whole, every cut leaves a rabbit on its rescue network; a
-/// cut after the last operation, lapin; one in the rescue core, a
-/// rabbit that never runs lapin. Known defect (K3): the earliest cut kills
-/// the rabbit.
-fn cut_during_r3s_write(image: &[u8], parts: u64) {
-    let total = ops(image);
-    let core = ops(&image[..RESCUE]);
-    let cuts: Vec<u64> = (1..=16).map(|i| total * i / parts).collect();
+/// The rescue core's install, from r3's restart (where `m` is) to its
+/// own: how long it took and the longest the watchdog went unfed, in
+/// ms, the board watched a millisecond at a time.
+fn install(m: &mut Machine) -> (u64, u64) {
+    let (from, resets) = (m.soc.millis(), m.events.len());
+    let mut unfed = 0;
+    while m.events.len() == resets {
+        assert!(
+            m.soc.millis() < from + 30_000,
+            "no install: {}",
+            m.console()
+        );
+        m.run_until_ms(m.soc.millis() + 1);
+        unfed = unfed.max(ms(m.soc.watchdog_unfed()));
+    }
+    (m.soc.millis() - from, unfed)
+}
+
+/// r3 served `update`, at the flash's typical erase time and at the
+/// manual's slowest (22 and 50 ms an erase), each going on from r3
+/// served it, before it writes anything: what `case` made of each.
+fn at_both_erase_times<R: Send>(update: &[u8], case: impl Fn(Machine, u64) -> R + Sync) -> Vec<R> {
+    let mut unfed_ms = 0;
+    from_each_point(
+        &mut served(update),
+        &[FLASH_ERASE_MS, FLASH_ERASE_MAX_MS],
+        |m| writes(m, &mut unfed_ms),
+        |m, _| m.soc.flash_first_op.is_some(),
+        |from, erase_ms| {
+            let mut m = served_from(from, update);
+            m.soc.flash_erase_ms = erase_ms;
+            case(m, erase_ms)
+        },
+    )
+}
+
+/// The migration at the flash's typical erase time and at the manual's
+/// slowest (22 and 50 ms an erase): r3 writes the rescue core alone,
+/// five sectors, with the watchdog unfed well within its period, and
+/// restarts; the rescue core finds the image in the external RAM and
+/// writes the application, the watchdog fed; lapin runs, the flash
+/// holding `lapin-full.bin`. Both go on from r3 served the update,
+/// before it writes anything.
+#[test]
+fn r3_writes_the_rescue_core_alone_and_the_core_writes_the_application() {
+    let Some(full) = lapin() else { return };
+    let update = migrating(&full);
+    let runs = at_both_erase_times(&update, |mut m, erase_ms| {
+        let r3 = r3s_write(&mut m);
+        let (install_ms, install_unfed) = install(&mut m);
+        let said = m.soc.uart_tx.len();
+        let after = comes_back(&mut m, said);
+        eprintln!(
+            "{erase_ms} ms an erase: r3 writes the rescue core in {} ms, {} operations, \
+                 the watchdog unfed {} ms at most ({} ms to spare of {WATCHDOG_MS}); the \
+                 core writes the application in {install_ms} ms, unfed {install_unfed} ms at \
+                 most; then {after:?} after {:?}",
+            r3.write_ms,
+            r3.ops,
+            r3.unfed_ms,
+            WATCHDOG_MS - r3.unfed_ms,
+            m.events
+        );
+        assert_eq!(r3.ops, ops(&full[..RESCUE]), "r3 wrote more than the core");
+        assert_eq!(
+            m.events,
+            [
+                Event::Reset(ResetCause::Watchdog),
+                Event::Reset(ResetCause::Watchdog)
+            ]
+        );
+        assert!(m.console().contains("secours: image found in RAM"));
+        assert!(install_unfed < WATCHDOG_BUDGET_MS, "{install_unfed} ms");
+        assert_eq!(after, After::Lapin);
+        assert_eq!(m.soc.flash[..full.len()], full[..], "lapin-full.bin");
+        r3
+    });
+    // At the slowest, r3 leaves the watchdog unfed less than half its
+    // period (it was 1937 ms of 2097 with the packed first image).
+    let slowest = &runs[1];
+    assert!(slowest.unfed_ms < WATCHDOG_MS / 2, "{slowest:?}");
+}
+
+/// r3 handed the whole image (a bytecode that does not cut out the
+/// rescue core first): with the typical timings it writes it all within
+/// the watchdog's period, and lapin runs. At the manual's slowest it is
+/// bitten in the middle of the application, the rescue core whole
+/// (r3 writes from sector 0): the core finds the image in the external
+/// RAM, which the bite left as it was, and writes the application. So
+/// the core first is a margin, not a condition: r3 given the whole
+/// image ends on lapin all the same.
+#[test]
+fn r3_handed_the_whole_image_ends_on_lapin_even_when_bitten() {
+    let Some(full) = lapin() else { return };
+    let update = metal::flash_firmware(&full);
+    let runs = at_both_erase_times(&update, |m, erase_ms| {
+        let (m, after, r3) = after_the_write(m);
+        eprintln!(
+            "{erase_ms} ms an erase: {r3:?}, {:?}, then {after:?}",
+            m.events
+        );
+        assert_eq!(after, After::Lapin, "{erase_ms} ms an erase");
+        assert_eq!(m.soc.flash[..full.len()], full[..], "lapin-full.bin");
+        (r3, m.console().contains("secours: image found in RAM"))
+    });
+    let (typical, slowest) = (&runs[0], &runs[1]);
+    assert_eq!(typical.0.ops, ops(&full), "typically, r3 writes it all");
+    assert!(!typical.1, "nothing left for the core to write");
+    assert!(
+        (ops(&full[..RESCUE])..ops(&full)).contains(&slowest.0.ops),
+        "at the slowest, bitten past the core: {:?}",
+        slowest.0
+    );
+    assert!(slowest.1, "the core wrote the application from the RAM");
+}
+
+/// The power cut after each of `parts` parts of r3's write for
+/// `update` (`total` operations, typical timings), each going on from
+/// one write, uncut, at the last turn of its watch before the cut: the
+/// cuts and what the rabbit was then.
+fn cuts_of_r3s_write(update: &[u8], total: u64, parts: u64) -> Vec<(u64, After)> {
+    let cuts: Vec<u64> = (1..=parts).map(|i| total * i / parts).collect();
     let mut unfed_ms = 0;
     let afters = from_each_point(
-        &mut served(image),
+        &mut served(update),
         &cuts,
         |m| writes(m, &mut unfed_ms),
         |m, cut| done(m) >= cut,
         |from, cut| {
-            let mut m = served_from(from, image);
+            let mut m = served_from(from, update);
             m.soc.cut_power_after_flash_ops = Some(cut);
             after_the_write(m).1
         },
     );
     let results: Vec<(u64, After)> = cuts.into_iter().zip(afters).collect();
-    eprintln!("rescue core: the first {core} of {total} operations");
     for (cut, after) in &results {
-        eprintln!("cut after {cut:6}: {after:?}");
+        eprintln!("cut after {cut:6} of {total}: {after:?}");
     }
+    results
+}
+
+/// The power cut at every 16th of r3's write of the rescue core alone.
+/// Known defect (K3) of any way in from r3, unchanged: a cut while r3
+/// writes the rescue core (all of what it writes now, the first 0.35
+/// s) leaves a rabbit that never runs lapin, the earliest a dead one.
+/// A cut after its last operation leaves the core whole but the
+/// external RAM lost with the power: the rescue network.
+#[test]
+fn a_power_cut_during_r3s_write_of_the_rescue_core() {
+    let Some(full) = lapin() else { return };
+    let total = ops(&full[..RESCUE]);
+    let results = cuts_of_r3s_write(&migrating(&full), total, 16);
     for &(cut, after) in &results {
         if cut == total {
-            assert_eq!(after, After::Lapin, "cut after {cut}");
-        } else if cut > core {
             assert_eq!(after, After::Rescue, "cut after {cut}");
         } else {
             assert_ne!(after, After::Lapin, "cut after {cut}");
         }
     }
-    // The defect pinned: the early cuts kill the rabbit.
     assert_eq!(results[0].1, After::Dead, "Known defect: a cut in the core");
 }
 
-/// With the timings the emulator takes by default (22 ms an erase):
-/// the whole image goes in within the watchdog's 2.1 s, and lapin runs.
-#[test]
-fn r3_writes_lapin_whole_with_typical_flash_timings() {
-    let Some(image) = lapin() else { return };
-    let (m, after, _) = first_flash(&image, FLASH_ERASE_MS, None);
-    eprintln!("written in {} ms, {:?}", write_ms(&m), m.events);
-    assert_eq!(after, After::Lapin);
-}
-
-/// With the manual's maximum erase time (50 ms, and 40 µs a word): r3's
-/// routine does not feed the watchdog (its pause bit is set without the
-/// unlock), and 2.097 s is not enough for the whole image. The bite
-/// comes once the rescue core is written: the rabbit comes back on the
-/// rescue network, from where a phone finishes the job. Why the first
-/// image is not this one.
-#[test]
-fn with_the_slowest_flash_r3_is_bitten_mid_write_and_the_rescue_core_takes_over() {
-    let Some(image) = lapin() else { return };
-    let (m, after, _) = first_flash(&image, FLASH_ERASE_MAX_MS, None);
-    let written = m.soc.flash_programs + m.soc.flash_erases;
-    eprintln!(
-        "{} ms of writing, {written} of {} operations, {:?}, then {after:?}",
-        write_ms(&m),
-        ops(&image),
-        m.events
-    );
-    assert_eq!(m.events[0], Event::Reset(ResetCause::Watchdog));
-    assert!(written < ops(&image), "the whole image went in");
-    assert_eq!(after, After::Rescue);
-}
-
-/// The power cut at sixteen points of r3 writing `lapin-full.bin`. Once
+/// The power cut at every 16th of r3's write of the whole image. Once
 /// the rescue core is whole, every cut leaves a rabbit on its rescue
-/// network. Known defect (K3) of any way in: a cut while r3 writes the
-/// rescue core itself, its first 20 KB (a third of a second), leaves a
-/// rabbit that never comes back.
+/// network (the external RAM went with the power); after the last
+/// operation, lapin. Known defect (K3): a cut in the core kills it.
 #[test]
-fn a_power_cut_during_the_first_flash() {
-    let Some(image) = lapin() else { return };
-    // Seventeenths: none after the last operation.
-    cut_during_r3s_write(&image, 17);
-}
-
-/// The first image, with the typical flash timings and with the
-/// manual's slowest (50 ms an erase, 40 µs a word): r3 writes it whole
-/// with the watchdog unfed, within its 2097 ms; then the rescue core
-/// unpacks the application, writes it, and lapin runs. r3's sysFlash
-/// checks (its length, the five vectors) took it. Both go on from r3
-/// served it, before it writes anything.
-#[test]
-fn r3_writes_the_first_image_within_the_watchdog_even_at_the_slowest_flash() {
-    let (Some(first), Some(full)) = (first_image(), lapin()) else {
-        return;
-    };
-    let erase = [FLASH_ERASE_MS, FLASH_ERASE_MAX_MS];
-    let mut unfed_ms = 0;
-    let before_the_write = |m: &Machine, _| m.soc.flash_first_op.is_some();
-    let watched = |m: &mut Machine| writes(m, &mut unfed_ms);
-    let runs = from_each_point(
-        &mut served(&first),
-        &erase,
-        watched,
-        before_the_write,
-        |from, erase_ms| {
-            let mut m = served_from(from, &first);
-            m.soc.flash_erase_ms = erase_ms;
-            let (m, after, r3) = after_the_write(m);
-            eprintln!(
-                "lapin-first.bin ({} bytes), {erase_ms} ms an erase: r3 writes it in \
-                 {} ms, {} operations, the watchdog unfed {} ms at most: {} ms to \
-                 spare of {WATCHDOG_MS}; then {after:?} after {:?}",
-                first.len(),
-                r3.write_ms,
-                r3.ops,
-                r3.unfed_ms,
-                WATCHDOG_MS.saturating_sub(r3.unfed_ms),
-                m.events
-            );
-            // r3 wrote it all and restarted itself, then the rescue
-            // core's two steps restarted twice.
-            assert!(r3.ops >= ops(&first), "r3 did not write it all");
-            assert_eq!(m.events.len(), 3, "{:?}", m.events);
-            assert_eq!(after, After::Lapin);
-            assert_eq!(
-                m.soc.flash[..full.len()],
-                full[..],
-                "the flash is lapin-full.bin"
-            );
-            r3
-        },
-    );
-    // At the slowest, 100 ms to spare at least (the application packed
-    // into a sector more would take about 90 of them); typically, more
-    // than a third of the period.
-    let (typical, slowest) = (&runs[0], &runs[1]);
-    assert!(
-        slowest.unfed_ms + 100 < WATCHDOG_MS,
-        "{} ms",
-        slowest.unfed_ms
-    );
-    assert!(
-        typical.unfed_ms * 3 < WATCHDOG_MS * 2,
-        "{} ms",
-        typical.unfed_ms
-    );
-}
-
-/// The flash as r3 leaves it once it wrote `lapin-first.bin` whole (with
-/// the typical timings), on its network: the start of every cut below.
-fn after_r3(first: &[u8]) -> Vec<u8> {
-    let mut m = on_network(&r3(), open());
-    serve_first(&mut m, &metal::flash_firmware(first));
-    while m.events.is_empty() {
-        assert!(m.soc.millis() < 90_000, "r3 never wrote it");
-        m.run_until_ms(m.soc.millis() + 50);
-    }
-    assert_eq!(m.soc.flash[..first.len()], first[..]);
-    m.soc.flash.clone()
-}
-
-/// That flash on a board on the network, whose server prints 4242.
-fn first_start(flash: &[u8]) -> Machine {
-    let mut m = on_network(flash, open());
-    serve_first(&mut m, &metal::print_number(4242));
-    m
-}
-
-/// Run the first start a millisecond at a time, `each` looking at it,
-/// to its second restart, into lapin: within 30 s.
-fn installed(m: &mut Machine, mut each: impl FnMut(&Machine)) {
-    while m.events.len() < 2 {
-        assert!(m.soc.millis() < 30_000, "not installed: {}", m.console());
-        m.run_until_ms(m.soc.millis() + 1);
-        each(m);
-    }
-}
-
-/// The first start, uncut: the rescue core unpacks, writes the sectors
-/// past the packed application, restarts, unpacks again, writes the
-/// rest, restarts into lapin. The watchdog is fed all along.
-#[test]
-fn the_rescue_core_unpacks_the_first_image_and_writes_the_application() {
-    let (Some(first), Some(full)) = (first_image(), lapin()) else {
-        return;
-    };
-    let mut m = first_start(&after_r3(&first));
-    let mut unfed = 0;
-    let mut resets_at = Vec::new();
-    let mut unpacked_at = Vec::new();
-    installed(&mut m, |m| {
-        unfed = unfed.max(m.soc.watchdog_unfed() * 1000 / CLOCK_HZ);
-        if m.events.len() > resets_at.len() {
-            resets_at.push(m.soc.millis());
+fn a_power_cut_during_r3s_write_of_the_whole_image() {
+    let Some(full) = lapin() else { return };
+    let (total, core) = (ops(&full), ops(&full[..RESCUE]));
+    let results = cuts_of_r3s_write(&metal::flash_firmware(&full), total, 16);
+    for &(cut, after) in &results {
+        let expected = match cut {
+            _ if cut == total => Some(After::Lapin),
+            _ if cut > core => Some(After::Rescue),
+            _ => None,
+        };
+        match expected {
+            Some(expected) => assert_eq!(after, expected, "cut after {cut}"),
+            None => assert_ne!(after, After::Lapin, "cut after {cut}"),
         }
-        let said = m.console().matches("secours: unpacked").count();
-        if said > unpacked_at.len() {
-            unpacked_at.push(m.soc.millis());
+    }
+    assert_eq!(results[0].1, After::Dead, "Known defect: a cut in the core");
+}
+
+/// r3 served the migration, run to its restart (typical timings): the
+/// rescue core about to start, the image in the external RAM.
+fn after_r3(full: &[u8]) -> Snapshot {
+    let mut m = served(&migrating(full));
+    r3s_write(&mut m);
+    assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
+    assert_eq!(m.soc.flash[..RESCUE], full[..RESCUE], "the core written");
+    m.snapshot()
+}
+
+/// That rabbit going on, its server printing 4242 from now on.
+fn resumed(from: &Snapshot, full: &[u8]) -> Machine {
+    served_from(from, &migrating(full))
+}
+
+/// Where the whole copies of `full` start in the external RAM, and
+/// where its application's first bytes are in pieces of it: the test's
+/// bytecode carries the image, so r3's heap holds the string loaded
+/// from it, and the server's answer, which came in pieces (garenne
+/// streams the image into one string).
+fn images_in_ram(m: &Machine, full: &[u8]) -> (Vec<usize>, Vec<usize>) {
+    let (mut whole, mut pieces) = (Vec::new(), Vec::new());
+    let mut from = 0;
+    while let Some(at) = find(&m.soc.xram[from..], &full[RESCUE..RESCUE + 256]) {
+        let app = from + at;
+        let start = app.wrapping_sub(RESCUE);
+        if m.soc.xram.get(start..start.wrapping_add(full.len())) == Some(full) {
+            whole.push(start);
+        } else {
+            pieces.push(app);
+        }
+        from = app + 4;
+    }
+    (whole, pieces)
+}
+
+/// The same machine with one whole copy left (the others, and the
+/// pieces, cleared): where it starts.
+fn one_image_in_ram(m: &mut Machine, full: &[u8]) -> usize {
+    let (whole, pieces) = images_in_ram(m, full);
+    assert!(!whole.is_empty(), "no whole image in the RAM");
+    eprintln!("whole copies at {whole:x?}, pieces at {pieces:x?}");
+    for &at in &whole[1..] {
+        m.soc.xram[at..at + full.len()].fill(0);
+    }
+    for &at in &pieces {
+        m.soc.xram[at..at + 256].fill(0);
+    }
+    whole[0]
+}
+
+/// The power cut at every 32nd of the rescue core's writing of the
+/// application, by its flash operations, each going on from r3's
+/// restart. The external RAM goes with the power: every cut before the
+/// last operation leaves the rescue network, the one after it lapin.
+/// Never dead.
+#[test]
+fn a_power_cut_during_the_cores_write_of_the_application() {
+    let Some(full) = lapin() else { return };
+    let from = after_r3(&full);
+    // The uncut install, to count its operations.
+    let mut m = resumed(&from, &full);
+    let base = done(&m);
+    install(&mut m);
+    let total = done(&m) - base;
+    let cuts: Vec<u64> = (1..=32).map(|i| total * i / 32).collect();
+    let results = in_parallel(cuts.clone(), |cut| {
+        let mut m = resumed(&from, &full);
+        m.soc.cut_power_after_flash_ops = Some(base + cut);
+        let resets = m.events.len();
+        let by = m.soc.millis() + 30_000;
+        while m.events.len() == resets {
+            assert!(m.soc.millis() < by, "never cut: {}", m.console());
+            wait(&mut m, 10);
+        }
+        assert_eq!(m.events.last(), Some(&Event::Reset(ResetCause::PowerLoss)));
+        let said = m.soc.uart_tx.len();
+        comes_back(&mut m, said)
+    });
+    for (cut, after) in cuts.iter().zip(&results) {
+        eprintln!("cut after {cut:6} of {total}: {after:?}");
+    }
+    for (&cut, &after) in cuts.iter().zip(&results) {
+        let expected = if cut == total {
+            After::Lapin
+        } else {
+            After::Rescue
+        };
+        assert_eq!(after, expected, "cut after {cut} of {total}");
+    }
+}
+
+/// A restart in the middle of the core's write of the application (it
+/// feeds the watchdog, so none should come; a hang would bring one):
+/// the external RAM is kept, but the copy there was spent before the
+/// write began, so the core does not write it again at every start:
+/// the rescue network, from where a phone sends `lapin-full.bin`.
+#[test]
+fn a_restart_during_the_cores_write_tries_the_image_once() {
+    let Some(full) = lapin() else { return };
+    let from = after_r3(&full);
+    let mut m = resumed(&from, &full);
+    one_image_in_ram(&mut m, &full);
+    let base = done(&m);
+    let by = m.soc.millis() + 30_000;
+    while done(&m) < base + 2000 {
+        assert!(m.soc.millis() < by, "no write: {}", m.console());
+        wait(&mut m, 1);
+    }
+    m.soc.pending_reset = Some(ResetCause::Watchdog);
+    wait(&mut m, 1);
+    let said = m.soc.uart_tx.len();
+    assert_eq!(comes_back(&mut m, said), After::Rescue);
+    let console = String::from_utf8_lossy(&m.soc.uart_tx[said..]).into_owned();
+    assert!(!console.contains("image found in RAM"), "{console}");
+}
+
+/// The image in the external RAM damaged, in its application or in the
+/// copy of the core before it: its CRC, or the comparison with the core
+/// in place, refuses it, nothing is written, and the rescue core raises
+/// its network.
+#[test]
+fn a_damaged_image_in_the_ram_is_not_installed() {
+    let Some(full) = lapin() else { return };
+    let from = after_r3(&full);
+    for (what, offset) in [
+        ("the application", RESCUE + 30_000),
+        ("the core's copy", 16_000),
+    ] {
+        let mut m = resumed(&from, &full);
+        let at = one_image_in_ram(&mut m, &full);
+        m.soc.xram[at + offset] ^= 0x10;
+        let erases = m.soc.flash_erases;
+        let said = m.soc.uart_tx.len();
+        assert_eq!(comes_back(&mut m, said), After::Rescue, "{what}");
+        assert_eq!(m.soc.flash_erases, erases, "{what}: something written");
+        assert!(m.console().contains("secours: no application"), "{what}");
+    }
+}
+
+/// The image is found wherever r3's heap put it: one moved a word up
+/// in the external RAM (another string before it, say) is found there.
+#[test]
+fn the_image_is_found_anywhere_in_the_ram() {
+    let Some(full) = lapin() else { return };
+    let from = after_r3(&full);
+    let mut m = resumed(&from, &full);
+    let at = one_image_in_ram(&mut m, &full);
+    let image = m.soc.xram[at..at + full.len()].to_vec();
+    m.soc.xram[at..at + full.len()].fill(0);
+    let moved = 0xE_0004;
+    m.soc.xram[moved..moved + full.len()].copy_from_slice(&image);
+    let said = m.soc.uart_tx.len();
+    assert_eq!(comes_back(&mut m, said), After::Lapin);
+    assert_eq!(m.soc.flash[..full.len()], full[..]);
+}
+
+/// The real garenne (a build of clapier's `lapin-first-flash` branch
+/// or later: it says "rescue core first"), run by r3 and told to flash
+/// `lapin-full.bin` as clapier tells it: r3 writes the core alone, the
+/// core the application, and lapin runs garenne again. Skipped with a
+/// garenne that does not cut out the core (v0.4.0, which the CI
+/// fetches).
+#[test]
+fn the_real_garenne_takes_r3_to_lapin() {
+    let (Some(full), Some(garenne)) = (lapin(), garenne()) else {
+        return;
+    };
+    if find(&garenne, b"rescue core first").is_none() {
+        eprintln!("this garenne hands the whole image to r3: skipped");
+        return;
+    }
+    let mut m = on_network(&r3(), open());
+    // Garenne's server is the one the settings name.
+    let mut config = Config::read(&m.soc.flash).unwrap();
+    config.server = "192.168.1.1/vl".into();
+    config.install(&mut m.soc.flash);
+    let mut lan = Lan::new();
+    let (image, bytecode) = (full.clone(), garenne);
+    lan.handler = Box::new(move |r| {
+        if r.target.starts_with("/vl/fw/lapin-full.bin") {
+            Response::ok(image.clone())
+        } else {
+            Response::ok(bytecode.clone())
         }
     });
-    eprintln!(
-        "unpacked at {unpacked_at:?} ms, restarts at {resets_at:?} ms, {} erases, \
-         the watchdog unfed {unfed} ms at most",
-        m.soc.flash_erases
-    );
+    m.lan = Some(lan);
+    common::until(&mut m, 60_000, "garenne awake", |m| {
+        garenne_log(m).iter().any(|l| l.contains("awake"))
+    });
+    let sum = adler32(&full);
+    let command = format!("grn1 fw /vl/fw/lapin-full.bin {} {sum:08x}", full.len());
+    m.lan
+        .as_mut()
+        .unwrap()
+        .send_udp(9998, 9998, command.as_bytes());
+    common::until(&mut m, 120_000, "the two restarts", |m| m.events.len() >= 2);
     assert_eq!(
         m.events,
         [
@@ -364,85 +536,20 @@ fn the_rescue_core_unpacks_the_first_image_and_writes_the_application() {
             Event::Reset(ResetCause::Watchdog)
         ]
     );
-    assert!(unfed < common::WATCHDOG_BUDGET_MS, "unfed {unfed} ms");
-    assert_eq!(m.console().matches("secours: unpacked").count(), 2);
+    assert!(m.console().contains("secours: image found in RAM"));
     assert_eq!(m.soc.flash[..full.len()], full[..]);
-    let said = m.soc.uart_tx.len();
-    assert_eq!(comes_back(&mut m, said), After::Lapin);
-    // Once whole, it starts as any application: nothing left to unpack.
-    assert_eq!(m.console().matches("secours").count(), 2);
+    let log = garenne_log(&m).len();
+    common::until(&mut m, 120_000, "garenne awake on lapin", |m| {
+        garenne_log(m)[log..].iter().any(|l| l.contains("awake"))
+    });
 }
 
-/// A packed application that does not check (a byte of it changed) is
-/// not unpacked, nor anything written: the rescue network.
-#[test]
-fn a_damaged_first_image_is_not_installed() {
-    let Some(first) = first_image() else { return };
-    let mut flash = after_r3(&first);
-    let at = (RESCUE + packed_end(&first)) / 2;
-    flash[at] ^= 0x10;
-    let mut m = first_start(&flash);
-    assert_eq!(comes_back(&mut m, 0), After::Rescue);
-    assert_eq!(m.soc.flash_erases, 0, "something written");
-    assert!(m.console().contains("secours: no application"));
-}
-
-/// The power cut at every 32nd of the first start's unpacking and
-/// writing, by time, each going on from one first start, uncut. While
-/// the packed application is whole (the unpacking, the first step's
-/// writing of the sectors past it), the rabbit unpacks it again and
-/// comes back on lapin; once the second step writes over it, on the
-/// rescue network; never dead.
-#[test]
-fn a_power_cut_anywhere_in_the_first_start_leaves_a_rabbit_that_comes_back() {
-    let Some(first) = first_image() else { return };
-    let flash = after_r3(&first);
-    // The uncut first start, to time it.
-    let mut m = first_start(&flash);
-    installed(&mut m, |_| {});
-    let span = m.soc.millis();
-    let blob = RESCUE..packed_end(&first);
-    let cuts: Vec<u64> = (1..=32).map(|i| span * i / 32).collect();
-    let passed = |m: &Machine, at| m.soc.millis() >= at;
-    let results = from_each_point(
-        &mut first_start(&flash),
-        &cuts,
-        |m| {
-            wait(m, 50);
-            true
-        },
-        passed,
-        |from, at| {
-            let mut m = from.resume_serving(first_then_4242(&metal::print_number(4242)));
-            m.run_until_ms(at);
-            let whole = m.soc.flash[blob.clone()] == first[blob.clone()];
-            m.power_cycle();
-            let said = m.soc.uart_tx.len();
-            let after = comes_back(&mut m, said);
-            (at, whole, after)
-        },
-    );
-    eprintln!("the first start takes {span} ms");
-    for (at, whole, after) in &results {
-        eprintln!("cut at {at:5} ms, packed application whole: {whole:5}: {after:?}");
+/// Adler-32, as clapier announces an image to garenne.
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
     }
-    for &(at, whole, after) in &results {
-        assert_ne!(after, After::Dead, "cut at {at} ms");
-        if whole {
-            assert_eq!(after, After::Lapin, "cut at {at} ms");
-        }
-    }
-    // Both kinds were cut into.
-    assert!(results.iter().any(|r| r.1) && results.iter().any(|r| !r.1));
-}
-
-/// The power cut at every 16th of r3's write of the first image. Known
-/// defect (K3), unchanged: a cut while r3 writes the rescue core (its
-/// first 20 KB, the first 0.35 s) leaves a dead rabbit. Past it, the
-/// rescue network (the packed application cut short does not check);
-/// at the end, lapin.
-#[test]
-fn a_power_cut_during_r3s_write_of_the_first_image() {
-    let Some(first) = first_image() else { return };
-    cut_during_r3s_write(&first, 16);
+    b << 16 | a
 }

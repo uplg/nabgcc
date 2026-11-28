@@ -137,7 +137,7 @@ impl Host for Board {
         let (at, n) = clip(offset, data.len());
         self.settings[at..at + n].copy_from_slice(&data[..n]);
     }
-    fn flash_firmware(&mut self, _: &[u8]) -> ! {
+    fn flash_firmware(&mut self, _: &[u8]) {
         std::panic::panic_any(Stop)
     }
     fn reboot(&mut self) -> ! {

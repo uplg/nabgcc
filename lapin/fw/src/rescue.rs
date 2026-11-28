@@ -7,7 +7,7 @@
 //! one segment in flight: enough for a page and an upload.
 
 use crate::boot::{self, RESCUE_SIZE, Slots};
-use crate::flash::{self, SECTOR};
+use crate::flash;
 use crate::wifi::rt2573::{Stick, TxOptions};
 use crate::{timer, uart, watchdog};
 
@@ -79,56 +79,33 @@ unsafe impl Sync for Upload {}
 #[unsafe(link_section = ".xram.upload")]
 static UPLOAD: Upload = Upload(core::cell::UnsafeCell::new([0; 128 * 1024]));
 
-/// The unpacker's probabilities (`install_packed`), too many for the
-/// stack.
-struct Probs(core::cell::UnsafeCell<lapin_core::pack::Probs>);
-// SAFETY: `install_packed` alone touches it, from the main loop.
-unsafe impl Sync for Probs {}
-#[unsafe(link_section = ".xram.probs")]
-static PROBS: Probs = Probs(core::cell::UnsafeCell::new([0; lapin_core::pack::CONTEXTS]));
-
-/// The first start after the C firmware wrote `lapin-first.bin`: the
-/// packed application (`boot::packed_app`) unpacked into the upload
-/// buffer, behind a copy of this core (the history it was packed
-/// against), checked whole, then written. Returns only if there is
-/// nothing to install, or it does not check.
+/// The first start after the C firmware wrote this core alone (or was
+/// bitten writing a whole image, the core first): the whole image it
+/// was sent, still in the external RAM, which its watchdog reset left
+/// as it was ([`boot::image_in_ram`]), its application written, and a
+/// restart. Returns only if there is none.
 ///
-/// It is written in two steps, each ending in a restart: first the
-/// sectors past the packed application's, which leaves it whole (a
-/// power cut there: unpacked and written again); then the rest, over
-/// it (a cut there leaves neither: the rescue network). The sectors
-/// already right are left alone, so the second time round the first
-/// step is skipped.
-///
-/// Out of line: inlined into `main`, the core took 48 bytes more.
-#[inline(never)]
-pub fn install_packed() {
-    let Some((stream, len, crc)) = boot::packed_app() else {
+/// The copy found is spent first (its first word cleared, the
+/// application's bytes left as they are): an application the flash
+/// will not take is tried once, and the next start raises the rescue
+/// network, rather than rewriting the flash at every start. The new
+/// application gets its three tries afresh, as after an update.
+pub fn install_from_ram() {
+    let Some((at, len)) = boot::image_in_ram() else {
         return;
     };
-    // SAFETY: the upload buffer, which nothing else uses before the
-    // rescue network is up; an application fits in it behind the core.
-    let buf = unsafe { &mut (&mut *UPLOAD.0.get())[..RESCUE_SIZE + len] };
-    buf[..RESCUE_SIZE].copy_from_slice(boot::installed_rescue());
-    // SAFETY: nothing else uses it.
-    let probs = unsafe { &mut *PROBS.0.get() };
-    if !lapin_core::pack::unpack(stream, buf, RESCUE_SIZE, probs, watchdog::feed) {
-        return;
-    }
-    let app = &mut buf[RESCUE_SIZE..];
-    lapin_core::pack::thumb_calls(app, true);
-    if boot::crc32(app) != crc || boot::check_app(app).is_none() {
-        return;
-    }
     uart::init();
-    uart::write(b"secours: unpacked\n");
-    let packed_end = (lapin_core::pack::HEADER_LEN + stream.len()).next_multiple_of(SECTOR);
-    let placed = boot::installed_area();
-    if packed_end < len && placed[packed_end..len] != app[packed_end..] {
-        flash::write_at(&app[packed_end..], boot::APP_BASE + packed_end)
-    }
+    uart::write(b"secours: image found in RAM\n");
+    // SAFETY: `at` is a word of the external RAM, which nothing else in
+    // this core uses yet; the application, whole and checked, lies
+    // behind the core's copy there, word aligned, and no reference into
+    // it is made before this write.
+    let app = unsafe {
+        (at as *mut u32).write_volatile(0);
+        core::slice::from_raw_parts((at + RESCUE_SIZE) as *const u8, len)
+    };
     Slots::fresh();
-    flash::write_app(app)
+    flash::write_at(app, boot::APP_BASE)
 }
 
 /// Supported rates: 802.11b's four, 1 Mbit/s the basic one (all the

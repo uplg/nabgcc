@@ -7,10 +7,7 @@
 //! it starts, minus one (up to 4096). The stream keeps them apart, so
 //! that the bytecode's literals follow each other: two little-endian
 //! half-words, how many flag bytes and how many literals, then the flag
-//! bytes, the literals, the copies. `lapin-first.bin` packs the
-//! application again (`pack`), which finds more in the literals side by
-//! side than among flags and copies: 800 bytes less than with the
-//! three interleaved, for the same length here.
+//! bytes, the literals, the copies.
 
 /// Unpack `packed` into `out`; returns how many bytes came out (it
 /// stops when `out` is full).

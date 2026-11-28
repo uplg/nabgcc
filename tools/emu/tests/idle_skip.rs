@@ -17,7 +17,7 @@
 
 mod common;
 
-use common::{first_then_4242, lapin_first, on_network, r3, serve, serve_first, wpa2};
+use common::{first_then_4242, lapin, on_network, r3, serve, serve_first, wpa2};
 use nabemu::soc::{FLASH_ERASE_MAX_MS, FLASH_ERASE_MS, USB_BASE};
 use nabemu::{Machine, metal};
 
@@ -138,23 +138,23 @@ fn lapin_fetching_garenne() {
     same_with_and_without("lapin", run(), run(), 6_000);
 }
 
-/// r3 writes lapin's first image from 13.4 s, under the watchdog, which
-/// restarts it at the end; lapin's rescue core unpacks the application,
-/// restarted by the watchdog twice on the way, the last time at 23.2 s
-/// with the typical erase, 24.3 s with the slowest. Nothing is skipped
-/// from the write to there (it keeps the processor busy): the runs
-/// start just before, from a copy, and go on through lapin's start.
+/// r3 writes lapin's rescue core from 14.5 s, under the watchdog, which
+/// restarts it at the end; lapin's rescue core writes the application
+/// it finds in the external RAM and restarts at 16.5 s with the typical
+/// erase, 17.3 s with the slowest. Nothing is skipped from the write to
+/// there (it keeps the processor busy): the runs start just before the
+/// core's restart, from a copy, and go on through lapin's start.
 fn writing_the_first_image(erase_ms: u64) {
-    let Some(first) = lapin_first() else { return };
-    let update = metal::flash_firmware(&first);
+    let Some(full) = lapin() else { return };
+    let update = metal::flash_core_then_image(&full, common::RESCUE);
     let mut m = on_network(&r3(), wpa2());
     serve_first(&mut m, &update);
     m.soc.flash_erase_ms = erase_ms;
-    m.run_until_ms(22_500);
+    m.run_until_ms(16_000);
     let at = m.snapshot();
     let copy = || at.resume_serving(first_then_4242(&update));
     let name = format!("first image, {erase_ms} ms erases");
-    same_with_and_without(&name, copy(), copy(), 26_000);
+    same_with_and_without(&name, copy(), copy(), 20_000);
 }
 
 #[test]

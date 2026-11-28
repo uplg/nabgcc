@@ -108,8 +108,7 @@ const UNREACHED_MS: u32 = 10 * 60 * 1000;
 /// (`boot::BITTEN` 10, RSTSTATUS said the watchdog; `KEPT` 20, the
 /// internal RAM kept the counting words; `TRUSTED` 40, RSTSTATUS has
 /// been seen set), then the failed starts counted. What a real rabbit
-/// says here checks the manual's table 11-2. Short: the first image
-/// has few bytes to spare.
+/// says here checks the manual's table 11-2.
 fn start_report() {
     let (flags, failed) = lapin_fw::boot::Slots::report();
     uart::write(b"start ");

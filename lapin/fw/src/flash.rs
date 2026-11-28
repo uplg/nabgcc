@@ -307,16 +307,20 @@ fn stop_for_rewrite() {
 /// Replace the firmware with `image` and restart on it: the end of
 /// this firmware. `image` must be word aligned and lie outside the
 /// flash. An image that brings the rescue core in place rewrites the
-/// application alone (see `boot::update_plan`); a damaged application
-/// is refused, and the board restarts on what it had.
+/// application alone (see `boot::update_plan`). One it refuses (a
+/// damaged application, the rescue core alone, another core) is given
+/// back with nothing written: this returns, as the C's `sysFlash`
+/// returns on an image it refuses, and the bytecode goes on. Garenne
+/// counts on it: it offers the rescue core alone first, which the C
+/// firmware writes and lapin refuses, then the whole image.
 ///
-/// Neither restart is a failed start for the rescue core: the new
-/// application gets its three tries afresh, and this one, refused an
-/// image its server sent, has shown it reaches its server.
-pub fn write_firmware(image: &[u8]) -> ! {
+/// The restart is no failed start for the rescue core: the new
+/// application gets its three tries afresh. Refused an image its server
+/// sent, this one has shown it reaches its server.
+pub fn write_firmware(image: &[u8]) {
     let Some((to, part)) = crate::boot::update_plan(image) else {
         crate::boot::Slots::confirm();
-        crate::watchdog::reset_now()
+        return;
     };
     crate::boot::Slots::fresh();
     let len = part.len().min(SETTINGS - to);
@@ -338,8 +342,9 @@ pub fn write_app(app: &[u8]) -> ! {
 }
 
 /// Write `part` (word aligned, outside the flash) from the sector at
-/// `to`, after the rescue core, then restart: the first start's two
-/// steps (`rescue::install_packed`), and [`write_app`].
+/// `to`, after the rescue core, then restart: the application the
+/// first start finds in the external RAM (`rescue::install_from_ram`),
+/// and [`write_app`].
 pub fn write_at(part: &[u8], to: usize) -> ! {
     let to = to.max(crate::boot::APP_BASE);
     let len = part.len().min(SETTINGS.saturating_sub(to));

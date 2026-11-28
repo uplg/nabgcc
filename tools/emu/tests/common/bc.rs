@@ -12,7 +12,7 @@ pub mod op {
     pub use nabemu::metal::{
         OP_DROP as DROP, OP_GETGLOBALB as GETGLOBALB, OP_IECHOLN as IECHOLN, OP_RET as RET,
         OP_RFID_GET as RFIDGET, OP_RFID_READ as RFIDREAD, OP_RFID_WRITE as RFIDWRITE,
-        OP_SECHOLN as SECHOLN,
+        OP_SECHOLN as SECHOLN, OP_STRSUB as STRSUB,
     };
     pub const EXEC: u8 = 0;
     pub const INTB: u8 = 2;
@@ -48,7 +48,6 @@ pub mod op {
     pub const STRFIND: u8 = 66;
     pub const STRLEN: u8 = 68;
     pub const STRGET: u8 = 69;
-    pub const STRSUB: u8 = 70;
     pub const STRCAT: u8 = 71;
     pub const LED: u8 = 74;
     pub const MOTORSET: u8 = 75;

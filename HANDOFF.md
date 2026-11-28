@@ -42,7 +42,7 @@ passes in the emulator everything the C firmware passes there.
 | 3. 802.11 station and access point: WEP, WPA, WPA2, WPA3 | done, in `lapin/core/src/wifi.rs` |
 | 4. Metal virtual machine, to run the boot bytecode and garenne as they are | done, `lapin/metal`, checked word for word against the C machine (`lapin/cref`) |
 | 5. Resident loader, so a failed update no longer kills the rabbit | done: the rescue core (see below) |
-| 6. Size, soak, then a real rabbit | size 111.2 KB (rescue core included), two hours of garenne soaked, an independent review's findings fixed, in the emulator; the real rabbit waits for Léonard's go |
+| 6. Size, soak, then a real rabbit | size 115.6 KB (rescue core included), two hours of garenne soaked, an independent review's findings fixed, in the emulator; the real rabbit waits for Léonard's go |
 
 Every acceptance test written for the C firmware (`boot`, `board`,
 `join`, `link`, `network`, `setup`, `rfid`, `factory`, `flash`,
@@ -61,13 +61,30 @@ be safe over the air by construction.
 
 Done since:
 
-- **A packed first image.** The server sends an r3 rabbit
-  `lapin-first.bin`, once (see "The first flash" below and
-  `docs/first-flash.md`): 1937 ms unfed at the manual's slowest flash,
-  157 ms to spare, where `lapin-full.bin` is bitten. A power cut in the
-  first ~0.35 s, while r3 writes the rescue core itself, stays fatal
-  (pinned as a Known defect): nothing on the lapin side can change
-  that.
+- **The first flash without compression** (it replaced a packed first
+  image, `lapin-first.bin`, which only moved the limit: 18 bytes short
+  of the sector that would have had r3 bitten at the slowest flash).
+  The server sends an r3 rabbit `lapin-full.bin`, as any update;
+  garenne (clapier, branch `lapin-first-flash`, to be released) hands
+  r3 the rescue core alone, which r3 writes unfed in 0.35 s (0.5 s at
+  the slowest flash: 475 ms of the watchdog's 2097, where the packed
+  image took 1937), and restarts by a watchdog reset; the rescue core
+  then finds the whole image in the external RAM, which r3's bytecode
+  heap kept, and writes the application itself, the watchdog fed (see
+  "The first flash" below and `docs/first-flash.md`). A power cut in
+  the first ~0.35 s, while r3 writes the rescue core itself, stays
+  fatal (pinned as a Known defect): nothing on the lapin side can
+  change that. Removed with it: `lapin/pack`, `lapin/core/src/pack.rs`
+  (the CRC it held is `lapin/core/src/crc.rs`), the fuzz target
+  `pack`, the image and its CI artifact; 896 bytes of the rescue core
+  freed (19 468 of its 20 472 used). New hardware assumption: the
+  external RAM keeps its content across a watchdog reset
+  (`docs/first-flash.md` says how to check it, and that the first
+  flash ends on the rescue network, not dead, if it does not).
+- **`flashFirmware` refused returns**, as r3's `sysFlash` returns on
+  an image it refuses: lapin used to restart. Nothing is written
+  either way; garenne counts on the return to offer the core alone
+  first (`hardening.rs`, `rescue.rs`).
 - **INTST.RSTSTATUS** tells a power-on from a watchdog restart.
 - **The flash rules of the manual's 20.5.5** written out in the RAM
   routines and checked by the emulator; no erase of an erased sector
@@ -129,7 +146,7 @@ Done since:
   RSTSTATUS never shows, and each start's cause printed; "well" meaning
   the server reached, not a minute up; the flash read back after it is
   written and never read with FLWE set; no count of the update's own
-  restart; unchanged settings not rewritten; the unpacker's gamma codes
+  restart; unchanged settings not rewritten; the unpacker's (since removed) gamma codes
   bounded. Left for discussion: the install's restart allowance, the
   open rescue network, TCP and DHCP details of the rescue core.
 - **A second review of the station** (modern at 026385a): a lost USB
@@ -154,7 +171,9 @@ Open:
    of 64 blocks 247 ms (r3 11), so a bytecode converting 140 KB of
    ADPCM at once would be bitten where r3 is not (the boot bytecode
    converts a block at a time). Inline ARM accessors brought them to 42
-   and 99 ms for 374 bytes of the first image's margin: not taken.
+   and 99 ms for 374 bytes: not taken while the packed first image had
+   no room for them; the first flash no longer limits the
+   application's size (only the 8.4 KB of flash left do).
 3. **The watchdog is fed every 256 instructions**, r3 before each one:
    several heavy natives in a row add up unfed on lapin (the "long
    strings" scenario: 691 ms, r3 332).
@@ -169,13 +188,13 @@ Open:
 ## Things worth knowing before continuing
 
 **Flash budget.** 124 KB below the settings sector. lapin takes 115.6
-KB (118 424 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
-included, packed to 16 KB, and the rescue core's 20 KB (20 364 bytes
-used of its 20 472, the first image's unpacker in them): 7.8 KB left.
-`lapin-first.bin` is 81 902 bytes, 20 sectors and 18 bytes short of a
-21st (the string natives in ARM code took 470 bytes of the margin, the
-rescue path's fixes 323; the boot report and the C image's test were
-shortened to keep it). The curve and the
+KB (118 384 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
+included, packed to 16 KB (`lapin/core/src/lz.rs`, unpacked into the
+machine's memory at every start: that compression stays, it saves the
+flash itself), and the rescue core's 20 KB (19 468 bytes used of its
+20 472): 8 592 bytes left. The first flash no longer bounds the
+application: r3 writes the core's five sectors whatever the
+application's size, and the core writes the rest. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
@@ -258,7 +277,7 @@ sources build; `build.sh` checks it and says when the sources differ,
 core only from an image whose trailer says "LAPU" (`./build.sh
 --core-update`, `target/lapin-core-update.bin`); an ordinary one with
 another core is refused. The first 20 KB of the flash (`lapin/fw/src/bin/rescue.rs`,
-`boot.rs`, `rescue.rs`, 18.9 KB) hold the vectors and a core that
+`boot.rs`, `rescue.rs`, 19.0 KB) hold the vectors and a core that
 the application's updates never write: the firmware proper is an
 application after it, with a header (length, CRC-32, entry) the core
 checks at every start; the core itself ends on a trailer (magic,
@@ -282,8 +301,8 @@ still kills the rabbit: there is one core); one that starts as lapin
 but is damaged or cut is refused. The C firmware's images (known by the
 eight vector words every C build opens on) are still written whole,
 with the old risk (Léonard to decide whether
-to keep that way back). The first image (`lapin-first.bin`, below) is
-for r3 only: lapin refuses it. The core tells a power-on from a
+to keep that way back). The rescue core alone, which garenne offers
+first so that r3 writes only it, lapin refuses and gives back. The core tells a power-on from a
 watchdog restart by INTST.RSTSTATUS (manual table 11-2), read before
 its watchdog's start clears it, and trusted once it has been seen set
 (until then a start that finds the counting words kept counts, so a
@@ -586,37 +605,40 @@ Before, radio types
   puts back.
 
 **The first flash, measured.** `tests/first_flash.rs`. r3 writes
-the flash unfed by its own routine: `lapin-full.bin` takes 1951 ms of
-the watchdog's 2097 with the flash's typical timings, and with the
-manual's slowest (50 ms an erase, 40 µs a word) it is bitten after
-21577 of 28558 operations. So the first image, which the server sends
-an r3 rabbit once, is `lapin-first.bin` (81.9 KB, from `lapin/build.sh`
-through `lapin/pack`): the same rescue core, then the application
-packed to 62.7 % (`lapin/core/src/pack.rs`: LZ77 and an adaptive binary
-coder, rANS with two 16-bit probabilities a context, a fast and a slow
-one, averaged; a repeat's length has its own contexts; after a filter
-that makes Thumb's BL offsets targets; copies reach back into the
-rescue core, which the application shares much code with; the boot
-bytecode inside the application keeps its flags, literals and copies
-apart, which the packer finds side by side; xz's best with the same
-dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
-unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
-1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 18 bytes short of one, and `build.sh` prints that number. At its first start the rescue
-core finds no application but the packed one, unpacks it into the
-external RAM behind a copy of itself (3.3 s; its probabilities live in
-the external RAM too, the rescue core's stack has no room for them), checks its CRC and
-header, writes the 9 sectors past the packed ones (which leaves those
-whole), restarts, unpacks again, writes the rest over them, restarts
-into lapin: 8.3 s, the watchdog fed (56 ms unfed at most). Cuts at
-every 32nd of that: while the packed application is whole (the first
-5.2 s) the rabbit unpacks again and comes back on lapin; in the last
-step (it cannot keep the packed application: 92.6 KB and 60 KB do not
-both fit in 104) it comes back on the rescue network. Cuts at every
-16th of r3's write: past the rescue core's 20 KB, the rescue network;
-during them (the first 0.35 s) a dead rabbit, the one window left, a
-Known defect nothing on lapin's side can close. `docs/first-flash.md`
-is the checklist.
+the flash unfed by its own routine: `lapin-full.bin` whole takes 1990
+ms of the watchdog's 2097 with the flash's typical timings, and with
+the manual's slowest (50 ms an erase, 40 µs a word) it is bitten after
+21 577 of 29 354 operations. So garenne hands r3 the rescue core
+alone (`strsub` of the image's first 20 KB, then the whole image if
+that comes back: lapin refuses the core alone): five sectors, 332 ms
+(the watchdog unfed 335 ms) typically, 472 ms (unfed 475) at the
+slowest. r3 restarts by a watchdog reset with interrupts off since the
+write began; its write buffer (`buffer_temp`, `.extbss`, below
+0xD000_8000) is below its bytecode heap (0xD001_0000, 800 KB), where
+the image lies, as a string, word aligned. At its first start the
+rescue core finds no application in the flash, and before anything of
+its own uses the external RAM (its buffers there serve the rescue
+network only; nothing clears them at start) looks at each of its
+words for an image whose first 20 472 bytes are its own and whose
+application checks (`boot::image_in_ram`, the lowest such image),
+clears that copy's first word (one try per copy, not a rewrite at
+every start if the flash will not take it), and writes the
+application with the watchdog fed (70 ms unfed at most): 1.7 s, 2.3 s
+at the slowest, then lapin. In the emulator r3's heap holds four whole
+copies (the test bytecode carries the image: the server's answer and
+the string loaded from it, at odd and even addresses); garenne streams
+it into one. Cuts at every 32nd of the core's write: the rescue network
+(the external RAM goes with the power), lapin after the last
+operation. Cuts at every 16th of r3's write: during it (the first 0.35
+s) a dead rabbit, the one window left, a Known defect nothing on lapin's
+side can close; after its last operation, the rescue network. r3
+handed the whole image (an older garenne) ends on lapin too: typically
+it writes it all; at the slowest it is bitten in the application, the
+core whole, and the core writes the application from the RAM, which
+the bite left as it was. The emulator keeps the external RAM across a
+watchdog reset (`Soc::reset`) and clears it at a power cut
+(`Soc::power_cycle`), as the real static RAM should behave: only
+Garen can confirm it. `docs/first-flash.md` is the checklist.
 
 **Harsher hardware.** The emulator can make the root hub's interrupt
 a level (`NABEMU_RHSC_LEVEL`), the USB interrupt line slow to fall
