@@ -7,7 +7,7 @@
 use core::mem::MaybeUninit;
 
 use lapin_core::rng::Pool;
-use lapin_core::wifi::Station;
+use lapin_core::wifi::{Mode, Station};
 use lapin_fw::host::{Board, SCAN_RESULTS};
 use lapin_fw::wifi::rt2573::Stick;
 use lapin_fw::{board, clock, codec, ears, i2c, timer, uart, watchdog};
@@ -77,7 +77,7 @@ extern "C" fn main() -> ! {
             if vm.loaded != 0 {
                 lapin_fw::boot::Slots::confirm();
                 confirmed = true;
-            } else if vm.host.master {
+            } else if vm.host.station.mode == Mode::Master {
                 station_since = timer::millis();
             } else if timer::since(station_since) > UNREACHED_MS {
                 uart::write(b"lapin: no server reached, restarting\n");
