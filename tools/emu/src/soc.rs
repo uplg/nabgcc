@@ -439,13 +439,17 @@ fn registers_at_reset() -> Registers {
 }
 
 /// A register's address, multiplied by an odd constant: enough to spread
-/// the addresses, all different, over the buckets.
+/// the addresses, all different, over the buckets. The map picks a
+/// bucket by the hash's low bits, which in the product only depend on
+/// the address's low bits (two of them zero in every word's address):
+/// the halves are swapped, the bucket picked by the product's high
+/// bits, where every bit of the address went.
 #[derive(Default)]
 struct AddressHash(u64);
 
 impl Hasher for AddressHash {
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(32)
     }
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
@@ -696,10 +700,10 @@ impl Soc {
         next
     }
 
-    /// Whether time runs at the board's own pace (cycles skipped are
-    /// the CPU's).
+    /// Whether the processor runs at the board's own pace (cycles
+    /// skipped are the CPU's).
     pub(crate) fn at_board_pace(&self) -> bool {
-        self.cpu_hz == CLOCK_HZ && self.ext_wait == 0
+        self.cpu_hz == CLOCK_HZ
     }
 
     /// Let `cycles` pass with nothing happening, as the turns of a loop
@@ -1538,7 +1542,8 @@ impl Soc {
     /// An instruction's fetch: straight from the flash or the internal
     /// RAM, where code runs from, with what `read` does there (the flash
     /// read noted for its rules, nothing while it is busy); from anywhere
-    /// else, `read`.
+    /// else, `read`. Past the end of the flash, what `read` does after
+    /// its look at the flash, which the fetch already took.
     #[inline(always)]
     fn fetch<const N: usize>(&mut self, addr: u32) -> u32 {
         let (buf, off) = match addr >> 28 {
@@ -1563,7 +1568,7 @@ impl Soc {
                 b[..N].copy_from_slice(bytes);
                 u32::from_le_bytes(b)
             }
-            None => self.read::<N>(addr),
+            None => self.read_beside_the_flash::<N>(addr),
         }
     }
 
@@ -1575,6 +1580,12 @@ impl Soc {
         if self.flash_is_away(addr) {
             return !0;
         }
+        self.read_beside_the_flash::<N>(addr)
+    }
+
+    /// The same, once the flash is known to answer (or not to be read).
+    #[inline(always)]
+    fn read_beside_the_flash<const N: usize>(&mut self, addr: u32) -> u32 {
         if addr >= XRAM_BASE && !self.external(addr, N as u32, false) {
             return 0;
         }
@@ -1830,6 +1841,23 @@ mod tests {
         s.tick(3);
         s.read16(FLASH_BASE);
         assert_eq!(s.flash_rules.breaches, 2, "8 clocks on");
+    }
+
+    /// A fetch past the flash's end, where nothing answers, is still one
+    /// look at the flash: one breach right after a command byte.
+    #[test]
+    fn a_fetch_past_the_flash_is_one_read_of_it() {
+        let mut s = board();
+        s.write8(FLACON, 3);
+        s.tick(2);
+        for _ in 0..4 {
+            s.tick(3);
+        }
+        s.write8(C1, 0xAA);
+        s.tick(2);
+        assert_eq!(s.flash_rules.breaches, 0, "{:?}", s.flash_rules.log);
+        s.fetch32(FLASH_BASE + FLASH_SIZE as u32);
+        assert_eq!(s.flash_rules.breaches, 1, "{:?}", s.flash_rules.log);
     }
 
     #[test]

@@ -62,7 +62,7 @@ impl Bus for Gba {
 fn run(name: &str, verdict: usize) {
     let path = format!("{}/tests/roms/{name}", env!("CARGO_MANIFEST_DIR"));
     let Ok(rom) = std::fs::read(&path) else {
-        eprintln!("skipped: {path} is not there");
+        nabemu::testing::missing(&format!("{path} is not there"));
         return;
     };
     let mut bus = Gba {

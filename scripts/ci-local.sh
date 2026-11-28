@@ -32,6 +32,12 @@ cargo clippy --release --all-targets -- -D warnings
 # The CI runs on Linux, where tests/hostapd.rs compiles: lint it here too.
 rustup target add aarch64-unknown-linux-gnu >/dev/null
 cargo clippy --release --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+# Every image the tests want is there, or they fail: lapin's build, the
+# ROMs, and garenne, the release the CI fetches unless NABEMU_GARENNE
+# names another build.
+export NABEMU_REQUIRE_IMAGES=1
+NABEMU_GARENNE="${NABEMU_GARENNE:-$("$root/scripts/garenne.sh")}"
+export NABEMU_GARENNE
 # The suites that follow NABEMU_FIRMWARE run on each firmware; those that
 # pick their images themselves (lapin_fixed) run once, with lapin.
 on_r3=$("$root/scripts/lapin-suites.sh" r3)
