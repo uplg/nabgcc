@@ -318,6 +318,11 @@ impl Link for Air {
         self.heard(frame);
         true
     }
+    fn queued(&self) -> u32 {
+        // What `push` queued was opened (or not) with the keys of then,
+        // as the stick does.
+        self.rx.len() as u32
+    }
     fn receive(&mut self, buffer: &mut [u8]) -> Option<Rx> {
         self.spend();
         let (f, rx) = self.rx.pop_front()?;

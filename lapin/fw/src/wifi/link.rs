@@ -116,6 +116,10 @@ impl Link for Radio<'_> {
         })
     }
 
+    fn queued(&self) -> u32 {
+        super::rxq::waiting()
+    }
+
     fn set_channel(&mut self, channel: u8) {
         let _ = self.stick.set_channel(channel);
     }

@@ -85,6 +85,12 @@ pub trait Link {
     /// so a key changed before would reach a frame queued under the old
     /// one.
     fn flush(&mut self) {}
+    /// How many frames the stick opened, and handed over, wait to be
+    /// taken by `receive`: they were opened with the keys of then. None
+    /// for a link that opens a frame as it is taken.
+    fn queued(&self) -> u32 {
+        0
+    }
     fn random(&mut self, out: &mut [u8]);
     /// Say something on the console, once in a while (not in a loop).
     fn note(&mut self, _text: &[u8]) {}
@@ -472,6 +478,12 @@ pub struct Station {
     /// exceed it is a replay.
     rx_pn: u64,
     group_rsc: [u64; 4],
+    /// After a pairwise rekey, the frames the stick had opened under the
+    /// old key and still queued then (counted down as they are taken),
+    /// and the old key's last packet number, which they are checked
+    /// against: the new key's numbers start again from 1.
+    old_frames: u32,
+    old_rx_pn: u64,
     /// The group keys installed, by identifier (bit `i` of `gtk_set`
     /// says key `i` is): the same key handed over again is not
     /// installed again, which would wind its counter back.
@@ -724,6 +736,8 @@ impl Station {
             tx_pn: 1,
             rx_pn: 0,
             group_rsc: [0; 4],
+            old_frames: 0,
+            old_rx_pn: 0,
             gtks: [[0; 32]; 4],
             gtk_set: 0,
             soft: None,
@@ -1055,6 +1069,7 @@ impl Station {
                 let Some(rx) = link.receive(buffer) else {
                     continue;
                 };
+                self.old_frames = self.old_frames.saturating_sub(1);
                 let f = &buffer[..rx.len];
                 if f.len() >= 24
                     && (f[0] == 0x80 || f[0] == 0x50)
@@ -1211,6 +1226,7 @@ impl Station {
         self.gtk_set = 0;
         self.group_rsc = [0; 4];
         self.rx_pn = 0;
+        self.old_frames = 0;
         self.security = match encryption & 0xF0 {
             CRYPT_NONE => Security::Open,
             CRYPT_WEP => {
@@ -1601,6 +1617,8 @@ impl Station {
     /// changed). Returns the data to hand up, if any.
     #[inline(never)]
     pub fn input(&mut self, link: &mut impl Link, frame: &mut [u8], rx: Rx) -> Option<Delivery> {
+        let old_key = self.old_frames > 0;
+        self.old_frames = self.old_frames.saturating_sub(1);
         if self.state == State::Idle || rx.len < 10 {
             return None;
         }
@@ -1609,7 +1627,7 @@ impl Station {
                 self.input_management(link, frame, rx);
                 None
             }
-            0x08 => self.input_data(link, frame, rx),
+            0x08 => self.input_data(link, frame, rx, old_key),
             _ => None,
         }
     }
@@ -2008,8 +2026,15 @@ impl Station {
         self.send_management(link, at, false);
     }
 
+    /// `old_key`: the stick opened it before a pairwise rekey's switch.
     #[inline(never)]
-    fn input_data(&mut self, link: &mut impl Link, frame: &mut [u8], rx: Rx) -> Option<Delivery> {
+    fn input_data(
+        &mut self,
+        link: &mut impl Link,
+        frame: &mut [u8],
+        rx: Rx,
+        old_key: bool,
+    ) -> Option<Delivery> {
         if self.state != State::Eapol && self.state != State::Run {
             return None;
         }
@@ -2064,7 +2089,7 @@ impl Station {
                 soft.tk
             };
             let (n, _) = ccmp::unprotect(&key, &mut frame[..len])?;
-            if !self.fresh(group, key_id, pn) {
+            if !self.fresh(group, key_id, pn, false) {
                 return None;
             }
             self.ap_keyed |= !group;
@@ -2101,7 +2126,7 @@ impl Station {
                     self.pn_unreported = true;
                     link.note(b"wifi: the stick reports no packet numbers, no replay check\n");
                 }
-            } else if !self.fresh(group, (iv >> 30) as u8, pn) {
+            } else if !self.fresh(group, (iv >> 30) as u8, pn, old_key) {
                 return None;
             }
             self.ap_keyed |= !group;
@@ -2170,9 +2195,11 @@ impl Station {
 
     /// Whether a packet number is past the last one of its key, which
     /// it then becomes.
-    fn fresh(&mut self, group: bool, key_id: u8, pn: u64) -> bool {
+    fn fresh(&mut self, group: bool, key_id: u8, pn: u64, old_key: bool) -> bool {
         let last = if group {
             &mut self.group_rsc[key_id as usize & 3]
+        } else if old_key {
+            &mut self.old_rx_pn
         } else {
             &mut self.rx_pn
         };
@@ -2563,7 +2590,15 @@ impl Station {
         if let Some(ptk) = self.next_ptk.take() {
             self.ptk = ptk;
         }
+        let old_rx_pn = self.rx_pn;
         self.install_pairwise(link, true);
+        if !self.is_wpa3() {
+            // What the stick opened before the switch, and still queued,
+            // went by the old key's numbers (counted once the new key is
+            // in: nothing opened after that is the old key's).
+            self.old_frames = link.queued();
+            self.old_rx_pn = old_rx_pn;
+        }
         if !self.is_wpa1() {
             self.install_group_keys(link, plain, Self::key_rsc(f));
         }
@@ -3061,6 +3096,8 @@ mod tests {
         drawn: u8,
         /// Frames sent (t), keys set (k), waits for the stick (f).
         calls: Vec<char>,
+        /// Frames opened by the stick that wait to be taken.
+        queued: u32,
     }
 
     impl Link for Air {
@@ -3077,6 +3114,9 @@ mod tests {
         }
         fn flush(&mut self) {
             self.calls.push('f');
+        }
+        fn queued(&self) -> u32 {
+            self.queued
         }
         fn receive(&mut self, _: &mut [u8]) -> Option<Rx> {
             None
@@ -3853,6 +3893,36 @@ mod tests {
         assert_eq!(air.calls.first(), Some(&'t'), "{:?}", air.calls);
         let key = air.calls.iter().position(|c| *c == 'k').unwrap();
         assert!(air.calls[..key].contains(&'f'), "{:?}", air.calls);
+    }
+
+    /// A pairwise rekey on WPA2: the frames the stick opened under the
+    /// old key, still queued behind message 3, set the new key's counter
+    /// at the old key's numbers, and every frame of the new key, from 1,
+    /// was a replay until the next rekey. They are now checked against
+    /// the old key's counter (a frame recorded under it still goes once
+    /// only), and what follows them against the new one's.
+    #[test]
+    fn frames_opened_under_the_old_key_leave_the_new_one_s_counter_alone() {
+        let mut s = running(WPA2_TKIP);
+        s.ptk = [0x5C; 64];
+        let mut air = message_1(&mut s, 0x66, true);
+        let unicast = from_ap(0, &OWN, &IP);
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 199).is_some());
+        let mut signer = s.clone();
+        signer.ptk = s.next_ptk.unwrap();
+        let msg3 = eapol_key(&signer, MSG3, 2, &[0x66; 32], &with_gtk(&AP_RSN));
+        // Two frames behind message 3 in the queue, opened under the
+        // old key: the second one the first again.
+        air.queued = 2;
+        input_numbered(&mut s, &mut air, &msg3, true, 201);
+        assert!(s.next_ptk.is_none(), "rekey done");
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 202).is_some());
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 202).is_none());
+        for pn in 1..=3 {
+            let got = input_numbered(&mut s, &mut air, &unicast, true, pn);
+            assert!(got.is_some(), "{pn}");
+        }
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 3).is_none());
     }
 
     /// The access point mode answers an authentication of any sequence
