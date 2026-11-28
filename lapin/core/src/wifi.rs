@@ -2525,14 +2525,20 @@ impl Station {
     /// and was made to look as if it did not shows here. When they
     /// differ, what message 3 says is kept for the next attempt (see
     /// `auth`). When nothing was known of the network (its beacon
-    /// crowded out of the offers a scan remembers), message 3, whose
+    /// crowded out of the offers a scan remembers), or what was known
+    /// came from an earlier message 3, message 3, whose
     /// integrity is checked, is what it offers: the attempt goes on,
     /// unless it shows WPA3 that this attempt would have used over PSK.
     fn same_offer(&mut self, plain: &[u8]) -> bool {
         let offer = Offer::from_elements(self.bssid, plain);
+        // An attempt that went by what an earlier message 3 showed
+        // believed no beacon: both are the access point's word, and one
+        // that differs from the other is an offer that moved, no
+        // downgrade by a forger. Checked as when nothing was known.
+        let announced = self.bss_known && !self.learned_used;
         self.learned = Some(offer);
         self.learned_used = false;
-        if self.bss_known {
+        if announced {
             let announced = if self.is_wpa1() {
                 self.bss.wpa_digest
             } else {
@@ -3808,6 +3814,80 @@ mod tests {
         }
         // SAE, as message 3 said, then the scan's PSK.
         assert_eq!(algorithms, [3, 0, 0]);
+    }
+
+    /// A message 3, the access point's own word, says it hashes the
+    /// password to the curve, and its commit then comes by hunting and
+    /// pecking: a downgrade, which ends the attempt that went by what
+    /// message 3 said. The next goes by the scan again, and gets in.
+    /// (The fuzzer's access point said so in a message 3's key data.)
+    #[test]
+    fn an_offer_message_3_said_and_the_access_point_does_not_keep_costs_one_attempt() {
+        let mut s = Station::new();
+        let sae = rsn_suites(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0]);
+        s.learned = Some(Offer {
+            bssid: AP,
+            rsn: sae,
+            h2e: true,
+            ..Offer::default()
+        });
+        s.offers[0] = Offer {
+            bssid: AP,
+            rsn: sae,
+            ..Offer::default()
+        };
+        let mut air = Air::default();
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            air.sent.clear();
+            s.state = State::Idle;
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x0A, b"carotte1");
+            while air.sent.is_empty() {
+                s.poll(&mut air);
+            }
+            statuses.push(le16(&air.sent[0], 28));
+            // The access point's commit, by hunting and pecking.
+            let mut body = std::vec![3, 0, 1, 0, 0, 0];
+            body.extend_from_slice(&air.sent[0][30..]);
+            input(
+                &mut s,
+                &mut air,
+                &frame([0xB0, 0], &OWN, &AP, &AP, &body),
+                false,
+            );
+        }
+        assert_eq!(statuses, [126, 0]);
+        assert_eq!(s.state, State::Auth, "the exchange goes on");
+    }
+
+    /// A message 3 whose elements differ from the beacon's ends the
+    /// attempt, and the next goes by what it showed. That one's message
+    /// 3 was checked against it byte for byte too: once the access
+    /// point's offer had moved again (or a single message 3 of it
+    /// carried something more), the next attempt ended as well, though
+    /// both messages 3 were the access point's own word and no beacon
+    /// was believed. An attempt that went by what a message 3 showed now
+    /// checks the next one as one of a network nothing is known of.
+    #[test]
+    fn a_network_that_changed_its_offer_is_joined_at_the_next_attempt() {
+        let mut s = Station::new();
+        s.offers[0] = Offer::from_elements(AP, &AP_RSN);
+        let mut air = Air::default();
+        let mut more = AP_RSN.to_vec();
+        more.extend_from_slice(&[244, 1, 0]);
+        let mut joined = Vec::new();
+        for elements in [more, AP_RSN.to_vec()] {
+            s.state = State::Idle;
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x09, &[]);
+            s.state = State::Eapol;
+            s.keys = KeyState::Msg1;
+            let msg1 = eapol_key(&s, 0x0088, 1, &[0x77; 32], &[]);
+            input(&mut s, &mut air, &msg1, false);
+            message_3(&mut s, &mut air, 2, &with_gtk(&elements));
+            joined.push(s.state == State::Run);
+        }
+        // Not the beacon's: the attempt ends; then the access point's own.
+        assert_eq!(joined, [false, true]);
     }
 
     /// The access point sends message 1 again (message 2 lost): the
