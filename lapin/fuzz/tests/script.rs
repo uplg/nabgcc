@@ -70,3 +70,18 @@ fn the_network_can_be_joined_again_after_a_rekey_cut_short() {
     let (_, state) = at(WPA2, &[4, 0, 1, 0xC0, 0, 2, 3, 0]);
     assert_eq!(state, wifi::S_IDLE);
 }
+
+/// Found by fuzzing, on the WPA2/WPA3 transition network between
+/// messages 1 and 3: a message 3 signed by the access point whose key
+/// data brings an RSN extension element its beacon has not. The attempt
+/// ends (not the beacon's offer), and the rejoin goes by what that
+/// message 3 said. With the element saying nothing more (its length
+/// running into the key data's padding), the rejoin's message 3, the
+/// beacon's again, ended that attempt too; saying hash to element
+/// (`ff`), the rejoin's commit in hunting and pecking is refused as a
+/// downgrade, and the attempt after gets in.
+#[test]
+fn the_network_is_joined_again_after_its_own_message_3_said_more() {
+    lapin_fuzz::station::run(&[0xC0, 0x8E, 5, 0x44, 0xF4, 5]);
+    lapin_fuzz::station::run(&[0xC0, 0x8E, 5, 0x44, 0xF4, 4, 0xFF]);
+}

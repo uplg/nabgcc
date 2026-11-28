@@ -791,6 +791,11 @@ pub struct World {
     pub sta: Station,
     buffer: Vec<u8>,
     found: Vec<wifi::ScanResult>,
+    /// The access point itself, in a message 3 signed with the keys,
+    /// said more than its beacon (elements of its own choosing): the
+    /// station believes it at the next attempt, which may then fail on
+    /// what it said.
+    contradicted: bool,
 }
 
 impl World {
@@ -884,6 +889,7 @@ impl World {
             sta: Station::new(),
             buffer: vec![0; 2400],
             found: Vec::new(),
+            contradicted: false,
         }
     }
 
@@ -1205,6 +1211,13 @@ pub fn run(data: &[u8]) -> (usize, i32) {
     let state = w.sta.net_state();
     if rejoin && w.air.kind != Kind::Master {
         w.rejoin();
+        // Not forged, the access point's own word: an offer it said in
+        // a message 3 and does not keep (SAE by hash to element, say)
+        // ends the attempt that went by it, and the station goes by the
+        // scan at the one after (`wifi::Station::auth`).
+        if w.contradicted && w.sta.net_state() != wifi::S_CONNECTED {
+            w.rejoin();
+        }
         assert_eq!(
             w.sta.net_state(),
             wifi::S_CONNECTED,
@@ -1311,6 +1324,7 @@ fn op(w: &mut World, input: &mut Input, oracle: &mut Oracle) {
         }
         5 => {
             let extra = input.chunk(false).to_vec();
+            w.contradicted |= !extra.is_empty();
             let body = w.air.msg3(&extra);
             let (f, _) = w.air.eapol_frame(&body, input.bool());
             w.deliver(f, oracle);
