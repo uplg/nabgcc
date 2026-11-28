@@ -114,9 +114,11 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// All zero, evaluated where it is used: in the firmware's static
-    /// (lapin.rs). A constant, not a function returning 832 KB by value,
-    /// so that it is never built on a stack.
+    /// Zero to Rust, evaluated where it is used: in the firmware's static
+    /// (lapin.rs). On the board that static is NOLOAD (`.vmem`) and holds
+    /// what the RAM held, like r3's SRAM at the same address. A constant,
+    /// not a function returning 832 KB by value, so that it is never
+    /// built on a stack.
     pub const ZEROED: Self = Memory {
         heap: [0; VMEM_LENGTH],
         fifo: [0; AUDIO_FIFOPLAY],
@@ -583,7 +585,12 @@ impl<'m, H: Host> Vm<'m, H> {
             unsafe { copy_forward(self.mem.heap.as_mut_ptr(), d, s, l) };
             return;
         }
-        // Past twice the memory, every byte left is out of it.
+        // Cut at twice the memory: from a destination at or above 0,
+        // every byte past that is outside it. One below 0 (a forged
+        // index, sysCpy's checks wrap) would walk back into the memory
+        // after up to 2 GB, its bytes there dropped here; the C, writing
+        // outside its memory all the way, is restarted by its watchdog
+        // long before.
         let len = len.min(2 * 4 * VMEM_LENGTH as i32);
         let mut i = 0;
         while i < len {

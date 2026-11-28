@@ -175,6 +175,15 @@ impl<H: Host> Vm<'_, H> {
                             // `0 <= to <= from`, checked above.
                             unsafe { *heap.add(to + k) = *heap.add(from + k) };
                         }
+                    } else if newpos >= 0 {
+                        // A block whose forged size runs past the end of
+                        // the memory: the C copies all of it, whatever
+                        // lies there. Its words past the end read zero;
+                        // those that land past it are dropped.
+                        for k in 0..n.min(VMEM_LENGTH - to) {
+                            let v = self.wf((from + k) as i32);
+                            self.setf((to + k) as i32, v);
+                        }
                     }
                     newpos += realsize;
                     pos += realsize;
