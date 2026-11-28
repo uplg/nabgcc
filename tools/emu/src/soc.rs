@@ -123,6 +123,8 @@ struct FlashCtl {
     started: bool,
     /// FWEND: set when an operation ends, until the program writes 1.
     ended: bool,
+    /// FLWE as last written: programming permitted.
+    flwe: bool,
 }
 
 /// The rules of manual 20.5.5 a program writing the flash must keep,
@@ -148,6 +150,11 @@ pub struct FlashRules {
     command_until: u64,
     /// Instructions done when FLACON was last written with FLWE set.
     flwe_at: u64,
+    /// Reads of the flash while FLWE was set. Not a rule of 20.5.5 as
+    /// written out here, and what the part answers then is not known;
+    /// the C never does it (it clears FLWE after each sector before it
+    /// reads the next, `mem.c`), so neither should lapin.
+    pub reads_with_flwe: u64,
     /// Sectors erased, with nothing written since (a bit each).
     blank: u32,
     /// Words written since their sector's last erase (a bit each).
@@ -514,6 +521,10 @@ pub struct Soc<D = Box<dyn UsbDevice>> {
     /// Lose power once this many flash operations (erases and word
     /// programs together) have completed since power-on.
     pub cut_power_after_flash_ops: Option<u64>,
+    /// The flash offset of a word (its first byte) whose next
+    /// programming that clears that byte's lowest bit leaves it set (an
+    /// aged cell), once.
+    pub flash_weak_word: Option<usize>,
     /// Board time of the first and the latest flash operation.
     pub flash_first_op: Option<u64>,
     pub flash_last_op: u64,
@@ -610,6 +621,7 @@ impl Soc {
             flash_reads_while_busy: 0,
             flash_rules: FlashRules::new(),
             cut_power_after_flash_ops: None,
+            flash_weak_word: None,
             flash_first_op: None,
             flash_last_op: 0,
             uart_tx: Vec::new(),
@@ -1266,6 +1278,7 @@ impl Soc {
                 if v & 1 != 0 {
                     self.flash_rules.flwe_at = self.flash_rules.instructions;
                 }
+                self.flash_ctl.flwe = v & 1 != 0;
                 self.regs.insert(addr, v & 0x11);
             }
             WDTCON => {
@@ -1460,8 +1473,13 @@ impl Soc {
                 Idle
             }
             (Program(left), _, _) => {
-                // Programming can only clear bits.
-                self.flash[off] &= val;
+                // Programming can only clear bits; a weak word keeps
+                // its first byte's lowest bit, once.
+                let weak = self.flash_weak_word == Some(off) && val & 1 == 0;
+                self.flash[off] &= val | weak as u8;
+                if weak {
+                    self.flash_weak_word = None;
+                }
                 if left == 1 {
                     self.flash_rules.wrote(off);
                     self.flash_programs += 1;
@@ -1508,6 +1526,9 @@ impl Soc {
             return false;
         }
         self.flash_rules.read();
+        if self.flash_ctl.flwe {
+            self.flash_rules.reads_with_flwe += 1;
+        }
         if self.cycles >= self.flash_ctl.busy_until {
             return false;
         }
@@ -1673,6 +1694,7 @@ impl<D> Soc<D> {
             flash_reads_while_busy: self.flash_reads_while_busy,
             flash_rules: self.flash_rules.clone(),
             cut_power_after_flash_ops: self.cut_power_after_flash_ops,
+            flash_weak_word: self.flash_weak_word,
             flash_first_op: self.flash_first_op,
             flash_last_op: self.flash_last_op,
             uart_tx: self.uart_tx.clone(),
