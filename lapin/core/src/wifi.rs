@@ -106,6 +106,9 @@ pub const CRYPT_WPA2: u8 = 0x40;
 pub const CRYPT_UNSUPPORTED: u8 = 0xFF;
 
 const AUTH_TIMEOUT: u32 = 10;
+/// How many times an unanswered authentication goes again when the
+/// access point's beacon is heard, within the attempt's time.
+const AUTH_RESENDS: u8 = 3;
 const ASSOC_TIMEOUT: u32 = 10;
 const EAPOL_TIMEOUT: u32 = 600;
 const STA_ASSOC_TIMEOUT: u32 = 200;
@@ -522,6 +525,10 @@ pub struct Station {
     /// Ticks of the running link since the access point was last heard
     /// (see [`LOSS_TICKS`]).
     quiet: u8,
+    /// The attempt's time left when its authentication last went, and
+    /// how many times a beacon sent it again (see [`AUTH_RESENDS`]).
+    auth_sent_at: u32,
+    auth_resends: u8,
     tx: [u8; 2400],
 }
 
@@ -750,6 +757,8 @@ impl Station {
             },
             next_offer: 0,
             quiet: 0,
+            auth_sent_at: 0,
+            auth_resends: 0,
             tx: [0; 2400],
         }
     }
@@ -1278,6 +1287,8 @@ impl Station {
         link.set_channel(channel);
         self.state = State::Auth;
         self.timeout = AUTH_TIMEOUT;
+        self.auth_sent_at = AUTH_TIMEOUT;
+        self.auth_resends = 0;
         self.cached = false;
         if let Security::Sae { h2e } = self.security {
             match self.pmksa.filter(|(b, ..)| b == bssid) {
@@ -1651,14 +1662,18 @@ impl Station {
                     && sent_by_ap
                     && our_bss
                     && self.state == State::Auth
-                    && self.timeout < AUTH_TIMEOUT
+                    && self.timeout < self.auth_sent_at
+                    && self.auth_resends < AUTH_RESENDS
                     && !self.shared_auth
                     && !self.is_wpa3() =>
             {
                 // Joining, unanswered for a tick (the access point was
                 // off, and is back): ask again now, not at the timeout,
-                // once a tick at most.
-                self.timeout = AUTH_TIMEOUT;
+                // once a tick at most and a few times in all. The
+                // attempt's time is not put back: an access point that
+                // beacons and never answers would keep it going for ever.
+                self.auth_sent_at = self.timeout;
+                self.auth_resends += 1;
                 let ap = self.ap;
                 self.send_auth(link, &ap, 0, 1, 0);
             }
@@ -3878,6 +3893,7 @@ mod tests {
         let mut s = running(WPA2);
         s.state = State::Auth;
         s.timeout = AUTH_TIMEOUT;
+        s.auth_sent_at = AUTH_TIMEOUT;
         let mut air = Air::default();
         let auths = |air: &Air| air.sent.iter().filter(|f| f[0] == 0xB0).count();
         input(&mut s, &mut air, &beacon(), false);
@@ -3886,7 +3902,38 @@ mod tests {
         input(&mut s, &mut air, &beacon(), false);
         input(&mut s, &mut air, &beacon(), false);
         assert_eq!(auths(&air), 1);
-        assert_eq!((s.state, s.timeout), (State::Auth, AUTH_TIMEOUT));
+        assert_eq!((s.state, s.timeout), (State::Auth, AUTH_TIMEOUT - 1));
+    }
+
+    /// An access point that beacons and never answers: each beacon put
+    /// the attempt's two seconds back to their start, and the station
+    /// sent its authentication once a tick for ever, never giving up to
+    /// try again. A few times now, within the attempt's own time.
+    #[test]
+    fn an_unanswered_authentication_times_out_while_beacons_come() {
+        let mut s = running(WPA2);
+        s.state = State::Idle;
+        let mut air = Air::default();
+        s.auth(
+            &mut air,
+            b"Terrier",
+            &AP,
+            &AP,
+            6,
+            1,
+            false,
+            CRYPT_WPA2 | 0x0A,
+            &[0; 32],
+            &[],
+        );
+        air.sent.clear();
+        for _ in 0..AUTH_TIMEOUT {
+            s.tick(&mut air);
+            input(&mut s, &mut air, &beacon(), false);
+        }
+        assert_eq!(s.state, State::Idle);
+        let auths = air.sent.iter().filter(|f| f[0] == 0xB0).count();
+        assert_eq!(auths, AUTH_RESENDS as usize);
     }
 
     /// The rate tables as the C driver's cases had them.
