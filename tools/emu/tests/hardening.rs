@@ -140,6 +140,61 @@ fn a_new_rescue_core_marked_for_update_is_written() {
     assert!(m.soc.flash_erases > 0, "the core rewritten too");
 }
 
+/// A new rescue core written over a weak word, one that keeps a bit
+/// its programming should have cleared: the sector is read back and
+/// written again, and the core comes out whole (the rescue core has no
+/// CRC checked before it runs; it was not read back). And no read of
+/// the flash is made while programming is permitted (FLWE set): every
+/// sector was compared and checked blank with it still set from the
+/// sector before, where the C clears it.
+#[test]
+fn a_weak_word_in_a_new_rescue_core_is_written_again() {
+    let Some(image) = lapin() else { return };
+    let other = with_another_whole_core(&image, b"LAPU");
+    let mut m = serving(&image, &metal::flash_firmware(&other));
+    // The first word of the core's last sector, the one that changes,
+    // whose first byte programming clears bit 0 of.
+    let weak = (RESCUE - 4096..RESCUE)
+        .step_by(4)
+        .find(|&at| other[at] & 1 == 0)
+        .unwrap();
+    m.soc.flash_weak_word = Some(weak);
+    until(&mut m, 60_000, "the restart", restarted);
+    assert_eq!(m.soc.flash_weak_word, None, "the weak word never written");
+    assert!(
+        m.soc.flash[..other.len()] == other[..],
+        "the new image in place"
+    );
+    let rules = &m.soc.flash_rules;
+    assert_eq!(rules.breaches, 0, "the manual's rules: {:?}", rules.log);
+    assert_eq!(rules.reads_with_flwe, 0, "the flash read with FLWE set");
+}
+
+/// The settings saved again as they are: the sector is not erased and
+/// written for nothing (it was, at every save; the manual guarantees a
+/// hundred rewrites).
+#[test]
+fn settings_saved_as_they_are_are_not_rewritten() {
+    use common::bc::op::{DROP, GETGLOBALB, INTB, SAVE};
+    let Some(image) = lapin() else { return };
+    let data: Vec<u8> = (0..128).collect();
+    let mut save = vec![GETGLOBALB, 0, INTB, 0, GETGLOBALB, 0];
+    save.extend(metal::int(1024));
+    save.extend(metal::int(128));
+    save.extend([SAVE, DROP]);
+    let mut main = metal::FUNCTION_HEADER.to_vec();
+    main.extend_from_slice(&save);
+    main.extend_from_slice(&save);
+    main.extend(metal::int(4242));
+    main.extend([metal::OP_IECHOLN, metal::OP_RET]);
+    let mut m = serving(&image, &metal::bytecode(&[&data], &main));
+    until(&mut m, 60_000, "the saves", |m| {
+        m.console().contains("4242")
+    });
+    assert_eq!(&m.soc.flash[0x1F000 + 1024..0x1F000 + 1152], &data[..]);
+    assert_eq!(m.soc.flash_sector_erases[31], 1, "the sector rewritten");
+}
+
 /// lapin's image from another build, cut short inside its rescue core:
 /// its vectors' literals differ from the core in place (the first 64
 /// bytes no longer match), and it used to be taken for another

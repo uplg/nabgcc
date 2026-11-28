@@ -193,6 +193,10 @@ unsafe fn image_word(image: *const u32, len: usize, offset: usize) -> u32 {
 /// without an erase (see [`erase_sector`]); the rest of the last
 /// sector past the image is erased (the C keeps the old bytes there;
 /// the header's length and CRC make them meaningless either way).
+/// Each sector written is read back, and written again (up to
+/// [`TRIES`] times in all) if it does not hold its bytes: the rescue
+/// core has no CRC checked before it runs. Every read of the flash is
+/// made with programming forbidden (FLWE clear), as the C reads it.
 ///
 /// # Safety
 /// Interrupts off for good; `image` is `len` readable bytes outside the
@@ -207,20 +211,26 @@ unsafe extern "C" fn flash_image_from_ram(image: *const u32, len: usize, to: usi
         let mut sector = 0;
         while sector < len {
             let at = (to + sector) as *mut u8;
-            let mut same = true;
-            let mut blank = true;
-            let mut offset = sector;
-            while offset < sector + SECTOR {
-                let now = (at.add(offset - sector) as *const u32).read_volatile();
-                if now != image_word(image, len, offset) {
-                    same = false;
+            let mut tries = 0;
+            loop {
+                FLACON.write_volatile(0x02);
+                let mut same = true;
+                let mut blank = true;
+                let mut offset = sector;
+                while offset < sector + SECTOR {
+                    let now = (at.add(offset - sector) as *const u32).read_volatile();
+                    if now != image_word(image, len, offset) {
+                        same = false;
+                    }
+                    if now != u32::MAX {
+                        blank = false;
+                    }
+                    offset += 4;
                 }
-                if now != u32::MAX {
-                    blank = false;
+                if same || tries == TRIES {
+                    break;
                 }
-                offset += 4;
-            }
-            if !same {
+                tries += 1;
                 if !blank {
                     erase_sector(at);
                 }
@@ -236,7 +246,6 @@ unsafe extern "C" fn flash_image_from_ram(image: *const u32, len: usize, to: usi
             WDTCON.write_volatile(0x3C);
             sector += SECTOR;
         }
-        FLACON.write_volatile(0x02);
         // Restart now (watchdog::reset_now, which lives in the flash):
         // each register's key, then a microsecond a count, the counter
         // 256 counts from its end.
@@ -254,6 +263,10 @@ unsafe extern "C" fn flash_image_from_ram(image: *const u32, len: usize, to: usi
         loop {}
     }
 }
+
+/// Writes of a sector, at most, before [`flash_image_from_ram`] gives
+/// it up as it is.
+const TRIES: u32 = 3;
 
 unsafe extern "C" {
     static mut __ramcode_start: u32;
@@ -296,10 +309,16 @@ fn stop_for_rewrite() {
 /// flash. An image that brings the rescue core in place rewrites the
 /// application alone (see `boot::update_plan`); a damaged application
 /// is refused, and the board restarts on what it had.
+///
+/// Neither restart is a failed start for the rescue core: the new
+/// application gets its three tries afresh, and this one, refused an
+/// image its server sent, has shown it reaches its server.
 pub fn write_firmware(image: &[u8]) -> ! {
     let Some((to, part)) = crate::boot::update_plan(image) else {
+        crate::boot::Slots::confirm();
         crate::watchdog::reset_now()
     };
+    crate::boot::Slots::fresh();
     let len = part.len().min(SETTINGS - to);
     stop_for_rewrite();
     // SAFETY: interrupts are off for good, the routine runs from RAM
@@ -353,9 +372,15 @@ pub fn write_settings(data: &[u8]) {
 
 /// Replace bytes of the settings sector from `offset` on, keeping the
 /// rest.
+///
+/// Bytes that are already there are not written again: the sector is
+/// erased at every write, and the manual guarantees a hundred.
 pub fn write_settings_at(offset: usize, data: &[u8]) {
     let offset = offset.min(SECTOR);
     let len = data.len().min(SECTOR - offset);
+    if settings()[offset..offset + len] == data[..len] {
+        return;
+    }
     irq::free(|| {
         watchdog::feed();
         refresh_ramcode();

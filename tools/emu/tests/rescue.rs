@@ -202,6 +202,36 @@ fn a_watchdog_restart_counts_even_if_the_ram_lost_its_words() {
     taken_over(&mut m, 0, 3);
 }
 
+/// Run until the application's first instruction: the rescue core has
+/// counted this start, and handed over.
+fn to_the_application(m: &mut Machine, limit_ms: u64) {
+    let app = 0x0800_0000 + RESCUE as u32;
+    let by = m.soc.millis() + limit_ms;
+    while m.cpu.pc() < app || m.cpu.pc() >= 0x0801_F000 {
+        assert!(m.soc.millis() < by, "the application never started");
+        m.step();
+    }
+}
+
+/// The restarts the rescue core has counted (`Slots`, its second word).
+fn counted(m: &Machine) -> u32 {
+    u32::from_le_bytes(m.soc.iram[4..8].try_into().unwrap())
+}
+
+/// The restart that ends an update is no failed start: the new
+/// application gets its three tries afresh. It used to count one, as a
+/// crash would, so the new application had two.
+#[test]
+fn the_restart_after_an_update_counts_no_failed_start() {
+    let Some(image) = lapin() else { return };
+    let mut m = rabbit(&image, &metal::flash_firmware(&image));
+    to_the_application(&mut m, 1000);
+    to_next_reset(&mut m, 60_000);
+    assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
+    to_the_application(&mut m, 1000);
+    assert_eq!(counted(&m), 0, "the update's restart counted");
+}
+
 /// At power-on the rescue core checks the application's CRC before it
 /// hands over, interrupts held back (nothing is set up to take them):
 /// four bits at a time from a table in the flash, 83 ms. A byte at a
@@ -212,11 +242,7 @@ fn a_watchdog_restart_counts_even_if_the_ram_lost_its_words() {
 fn the_rescue_core_checks_the_application_quickly() {
     let Some(image) = lapin() else { return };
     let mut m = common::machine(&image);
-    let app = 0x0800_0000 + RESCUE as u32;
-    while m.cpu.pc() < app || m.cpu.pc() >= 0x0801_F000 {
-        assert!(m.soc.millis() < 1000, "the application never started");
-        m.step();
-    }
+    to_the_application(&mut m, 1000);
     let ms = m.soc.cycles as f64 * 1000.0 / nabemu::soc::CLOCK_HZ as f64;
     eprintln!("power-on → the application: {ms:.2} ms");
     assert!(ms < 35.0, "power-on → the application: {ms:.2} ms");
