@@ -22,6 +22,10 @@ pub struct Board {
     pub room: usize,
     pub played: Vec<u8>,
     pub amplifier: bool,
+    /// The codec's registers, as they were written.
+    pub writes: Vec<u8>,
+    /// The codec no longer raises DREQ.
+    pub stuck: bool,
 }
 
 /// How the board stops the machine when it resets.
@@ -99,6 +103,7 @@ impl Host for Board {
         0
     }
     fn codec_write(&mut self, register: u8, _: u16) {
+        self.writes.push(register);
         // Not a VS1003 register: the bytecode's way here to have the
         // codec fill up (DREQ down) while its callback runs, as a
         // collection's own feeding does on the rabbit.
@@ -107,7 +112,7 @@ impl Host for Board {
         }
     }
     fn codec_ready(&mut self) -> bool {
-        self.room >= 32
+        !self.stuck && self.room >= 32
     }
     fn codec_feed(&mut self, data: &[u8]) -> usize {
         // As the VS1003 is fed (vlsi_feed_sdi): while DREQ is up.

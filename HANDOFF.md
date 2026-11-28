@@ -422,6 +422,13 @@ wrong:
   sheet asks for after a file and switches the amplifier off (the C
   sends nothing and leaves it on, Known defect B40); SM_OUTOFWAV is for
   stopping in the middle (data sheet 9.3) and is not needed at an end.
+  While they go out the C is already idle: a recStart gives them up and
+  records at once, as the C; a playStop gives them up and switches the
+  amplifier off, without the codec reset of a stop in the middle (the
+  C, idle, makes no call to the board). A codec that stops asking for
+  data leaves them pending, the amplifier on as the C leaves it, and
+  blocks nothing (`lapin/metal/tests/audio.rs`). The boot bytecode stops
+  a sound 500 ms after its last refill, long after the zeros went out.
   The refill asks the bytecode once (the C asks twice and drops the
   second answer, B41). recVol from a negative start is 0 (the C reads
   before the string, B38); an ADPCM step index past the table is its
