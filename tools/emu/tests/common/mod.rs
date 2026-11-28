@@ -282,7 +282,9 @@ pub fn until_by(
     m.soc.millis()
 }
 
-/// One look of `until_by`: false once `done`, else `step_ms` more.
+/// One look of `until_by`: false once `done`, else `step_ms` more, but
+/// never past `by_ms`: the last look is at `by_ms` itself, so that what
+/// is done later than that fails, however long the steps.
 pub fn look(
     m: &mut Machine,
     by_ms: u64,
@@ -293,13 +295,14 @@ pub fn look(
     if done(m) {
         return false;
     }
+    let now = m.soc.millis();
     assert!(
-        m.soc.millis() < by_ms,
+        now < by_ms,
         "{what}: not by {by_ms} ms\nap: {:?}\n{}",
         m.air.first().map(|ap| &ap.events),
         m.console()
     );
-    wait(m, step_ms);
+    wait(m, step_ms.min(by_ms - now));
     true
 }
 
