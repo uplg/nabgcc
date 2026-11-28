@@ -108,17 +108,16 @@ impl Board {
     /// its own (management, handshakes), what is for the bytecode goes
     /// to the inbox. As the C driver did in the USB interrupt, whatever
     /// the bytecode has not taken yet. With `work`, the station's
-    /// pending work (a step of a password exchange) is done first: from
-    /// the main loop's turns, which feed the sound between steps, not
-    /// from a bytecode that asks the state in a loop.
+    /// pending work (a step of a password exchange, what waits on the
+    /// clock) is done after: from the main loop's turns, which feed the
+    /// sound between steps, not from a bytecode that asks the state in
+    /// a loop; and once what has come is taken (an answer waiting in
+    /// the queue while the bytecode worked is not a wait run out).
     fn pump(&mut self, work: bool) {
         let frame = &mut *self.frame;
         let Some(mut radio) = link(&mut self.stick, &mut self.pool) else {
             return;
         };
-        if work {
-            self.station.poll(&mut radio);
-        }
         // For a while at most: in a band so crowded that frames come
         // faster than they are handled, the queue never empties, and
         // the main loop must still come round (the watchdog, the
@@ -130,6 +129,9 @@ impl Board {
             if let Some(d) = self.station.input(&mut radio, frame, rx) {
                 self.inbox.push(&frame[d.start..d.start + d.len], &d.source);
             }
+        }
+        if work {
+            self.station.poll(&mut radio);
         }
     }
 

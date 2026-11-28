@@ -279,3 +279,94 @@ mod wpa3 {
         assert_eq!(m.events, []);
     }
 }
+
+/// A deauthentication in clear on a WPA3 link (forged, or from an
+/// access point that lost the keys) starts an SA Query: the access
+/// point is asked under the keys whether it still holds the link, which
+/// is given up if no answer comes within a second. The answer came, and
+/// was not heard: a forged deauthentication ended the link.
+mod sa_query {
+    use super::common::bc::{self, op::*};
+    use super::common::{BSSID, frame, lapin, on_wpa3_network, printed, serve, until, wait};
+    use nabemu::rt2573::RxFrame;
+    use nabemu::{DEFAULT_MAC, Machine, metal};
+
+    /// How long the program's loop callback works before it asks the
+    /// state: the deauthentication comes then.
+    const BEFORE_MS: i32 = 1000;
+
+    /// The rabbit on the WPA3 network, served a program whose loop
+    /// callback, while the link is up, works `BEFORE_MS` (the bytecode
+    /// at work: no frame is taken meanwhile), prints the state (which
+    /// takes what has come), then runs `then` (code at byte `base` of
+    /// the callback); once the link is up.
+    fn connected(then: impl Fn(usize) -> Vec<u8>) -> Option<Machine> {
+        let mut main = metal::FUNCTION_HEADER.to_vec();
+        main.extend(metal::int(7770));
+        main.extend([IECHOLN, DROP]);
+        main.extend(bc::loop_callback(1));
+        let mut callback = vec![NETSTATE];
+        callback.extend(metal::int(4));
+        callback.extend([EQ, ELSE, 0, 0]);
+        let skip = callback.len() - 2;
+        callback.extend(bc::pause(callback.len(), BEFORE_MS));
+        callback.extend([NETSTATE, IECHOLN, DROP]);
+        callback.extend(then(callback.len()));
+        bc::land_here(&mut callback, skip, 0);
+        callback.extend(metal::int(0));
+        callback.push(RET);
+        let callback = bc::function(0, 0, &callback);
+        let program = metal::bytecode_functions(&[], &[&main, &callback]);
+        let mut m = on_wpa3_network(&lapin()?);
+        // An SA Query answered a few milliseconds after the request, as
+        // hostapd does from user space.
+        m.air[0].sa_query_answer_ms = 5;
+        serve(&mut m, metal::boot_response(&program));
+        until(&mut m, 60_000, "the link up", |m| {
+            m.console().contains("7770") && printed(m).contains(&4)
+        });
+        Some(m)
+    }
+
+    /// A deauthentication in clear "from the access point", reason 7,
+    /// while the callback works before it asks the state (`then_ms`
+    /// after a state printed): the state it prints takes it, and the SA
+    /// Query's request goes, right before `then`. The link stays up for
+    /// the `turns` callbacks after.
+    fn survives_a_forged_deauthentication(m: &mut Machine, then_ms: u64, turns: usize) {
+        let seen = printed(m).len();
+        until(m, 10_000, "a state printed", |m| printed(m).len() > seen);
+        wait(m, then_ms + BEFORE_MS as u64 / 2);
+        let before = printed(m).len();
+        let forged = frame([0xC0, 0], DEFAULT_MAC, BSSID, BSSID, &[0, 0, 7, 0]);
+        m.radio.borrow_mut().rx.push_back(RxFrame::new(forged));
+        wait(m, turns as u64 * (then_ms + BEFORE_MS as u64 + 100));
+        let states = printed(m);
+        assert!(
+            states.len() >= before + turns && states[before..].iter().all(|s| *s == 4),
+            "the link given up: {:?}",
+            &states[before..]
+        );
+    }
+
+    /// The bytecode at work for 1.5 s just after the request: the
+    /// answer waited in the queue, and the main loop's next turn looked
+    /// at the procedure's time before at what had come.
+    #[test]
+    fn an_answer_waiting_while_the_bytecode_works_is_heard() {
+        let Some(mut m) = connected(|base| bc::pause(base, 1500)) else {
+            return;
+        };
+        survives_a_forged_deauthentication(&mut m, 1500, 3);
+    }
+
+    /// A scan just after it: the scan read announcements alone, and its
+    /// time off the channel ran the procedure's second out.
+    #[test]
+    fn a_scan_does_not_run_the_procedure_out() {
+        let Some(mut m) = connected(|_| vec![NIL, NETSCAN, DROP]) else {
+            return;
+        };
+        survives_a_forged_deauthentication(&mut m, 1950, 2);
+    }
+}
