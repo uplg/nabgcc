@@ -571,6 +571,9 @@ pub struct Soc<D = Box<dyn UsbDevice>> {
     /// Lines still seen high, and until when.
     falling_lines: u64,
     falling_until: u64,
+    /// Glitches injected on the USB line ([`Soc::glitch_usb_line`]) the
+    /// processor has not taken yet.
+    glitches: u32,
     /// Reads of IRN that found nothing to name: illegal interrupts.
     pub illegal_irqs: u64,
     /// Counts every access that may change the board's state (a store
@@ -646,6 +649,7 @@ impl Soc {
             irq_lag: std::env::var_os("NABEMU_IRQ_LAG").is_some(),
             falling_lines: 0,
             falling_until: 0,
+            glitches: 0,
             illegal_irqs: 0,
             touched: 0,
             feeds: 0,
@@ -670,6 +674,7 @@ impl Soc {
         self.regs = registers_at_reset();
         self.irq_lines = 0;
         self.cil = 0;
+        self.glitches = 0;
         self.timer = Timer::default();
         self.i2c = I2c::default();
         self.uart = UartTx::default();
@@ -1076,12 +1081,32 @@ impl Soc {
         best
     }
 
+    /// An illegal interrupt on demand: the USB line rises, the processor
+    /// starts taking it, and its source is gone by the time the handler
+    /// reads IRN, which names nothing (0, manual 6.5.6). Where
+    /// [`Soc::irq_lag`] gets one only when the handler's last
+    /// instructions happen to fall inside the line's fall, which depends
+    /// on where the code sits, each glitch gives exactly one: the line is
+    /// seen high until the processor takes an interrupt with nothing
+    /// else to name (as long as the controller's level lets it in).
+    pub fn glitch_usb_line(&mut self) {
+        self.glitches += 1;
+    }
+
+    /// Glitches the processor has not taken yet.
+    pub fn glitches_pending(&self) -> u32 {
+        self.glitches
+    }
+
     /// State of the nIRQ input of the core.
     #[inline]
     pub fn irq_asserted(&self) -> bool {
         let mut lines = self.irq_lines;
         if self.cycles < self.falling_until {
             lines |= self.falling_lines;
+        }
+        if self.glitches > 0 {
+            lines |= 1 << INT_EXINT2_USB;
         }
         lines != 0 && self.best_of(lines).is_some()
     }
@@ -1102,6 +1127,9 @@ impl Soc {
                 // the interrupt): 0, as the manual says (6.5.6), the
                 // system timer's number, an "illegal interrupt".
                 None => {
+                    if self.glitches > 0 && self.best_of(1 << INT_EXINT2_USB).is_some() {
+                        self.glitches -= 1;
+                    }
                     self.illegal_irqs += 1;
                     0
                 }
@@ -1729,6 +1757,7 @@ impl<D> Soc<D> {
             irq_lag: self.irq_lag,
             falling_lines: self.falling_lines,
             falling_until: self.falling_until,
+            glitches: self.glitches,
             illegal_irqs: self.illegal_irqs,
             touched: self.touched,
             feeds: self.feeds,

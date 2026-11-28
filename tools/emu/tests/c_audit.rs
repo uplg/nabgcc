@@ -890,9 +890,17 @@ fn the_rescue_networks_beacons_stop_with_the_application() {
 /// The processor seeing the interrupt line late (I1): an interrupt whose
 /// source went away is taken, and the controller names source 0, the
 /// system timer. lapin counted a millisecond for each: its clock ran
-/// ahead of the board's. Now its clock never runs ahead. (r3 counts
-/// them too, but its handler returns late enough for the line to be
-/// down: the model gives it none.)
+/// ahead of the board's. Now its clock never runs ahead.
+///
+/// The illegal interrupts are injected (`Soc::glitch_usb_line`), one
+/// every other millisecond of the 3 s timed, each taken exactly once:
+/// those the late line (`irq_lag`) gives come only when the handler's
+/// last instructions fall inside the line's fall, which moves with the
+/// code's place in the flash (some layouts give none). 1500 of them
+/// counted as milliseconds would make the 3 s last 1.5 s of the board's;
+/// the bound allows two. r3 counts each as a tick too (Known defect;
+/// with the late line alone, its handler returns late enough for the
+/// line to be down, and the model gives it none).
 #[test]
 fn an_illegal_interrupt_is_no_millisecond() {
     // Wait in the bytecode until its clock says 10 s, say so, then
@@ -918,13 +926,20 @@ fn an_illegal_interrupt_is_no_millisecond() {
         m.console().contains("\n731731")
     });
     let before = m.soc.illegal_irqs;
-    // Meanwhile, a frame for the rabbit every 5 ms: USB interrupts.
+    // Meanwhile, a frame for the rabbit every 5 ms (USB interrupts, and
+    // the late line's own illegal ones when the layout gives them), and
+    // a glitch on the USB line every other millisecond.
     let eth = common::frame_for_the_bytecode(100);
     let mut ms = 0;
+    let mut glitches = 0;
     while !m.console().contains("\n937937") {
         assert!(ms < 6000, "13 s on the rabbit's clock not by {ms} ms on");
         if ms % 5 == 0 {
             m.air[0].send(&mut m.radio.borrow_mut(), &eth);
+        }
+        if ms % 2 == 1 {
+            m.soc.glitch_usb_line();
+            glitches += 1;
         }
         wait(&mut m, 1);
         ms += 1;
@@ -934,11 +949,21 @@ fn an_illegal_interrupt_is_no_millisecond() {
     assert!(first < 11_000, "the bytecode came at {first} ms");
     let board = second - first;
     let illegal = m.soc.illegal_irqs - before;
-    eprintln!("{illegal} illegal interrupts, 3 s in {board} ms");
+    eprintln!("{illegal} illegal interrupts ({glitches} glitches), 3 s in {board} ms");
+    // Every glitch but the last was taken, as an illegal interrupt.
+    assert!(glitches >= 1000, "{glitches} glitches");
+    assert!(m.soc.glitches_pending() <= 1, "glitches not taken");
+    assert!(
+        illegal + 1 >= glitches,
+        "{illegal} illegal interrupts of {glitches} glitches"
+    );
     if is_lapin() {
-        // The handler clears the controller's status last, and the
-        // CILCL write follows: the line, still up, is taken again.
-        assert!(illegal > 10, "{illegal} illegal interrupts");
+        assert!(board + 2 >= 3000, "3 s on the rabbit's clock in {board} ms");
+    } else {
+        // Its handler of source 0 never looks at the timer's overflow.
+        assert!(
+            board + glitches / 2 < 3000,
+            "Known defect: r3's 3 s in {board} ms, a tick for each glitch"
+        );
     }
-    assert!(board + 2 >= 3000, "3 s on the rabbit's clock in {board} ms");
 }

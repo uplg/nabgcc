@@ -475,6 +475,11 @@ audit of the drivers and the sound against r3 (`tools/emu/tests/c_audit.rs`,
 does where the outside world can see it, except here, where the C is
 wrong:
 
+- Interrupts: an illegal one (IRN names source 0, the system timer, its
+  source gone) counts a millisecond in the C (Known defect,
+  `c_audit::an_illegal_interrupt_is_no_millisecond`, with illegal
+  interrupts injected by `Soc::glitch_usb_line`); lapin counts the tick
+  only when the timer did overflow.
 - Wi-Fi receive: the C goes deaf for good after a receive transfer longer
   than its buffer (Known defect). lapin holds the longest transfer the
   stick hands over (4095 bytes) and drops what follows an overrun or a
