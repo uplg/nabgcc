@@ -375,58 +375,17 @@ impl Cpu {
     }
 
     fn thumb_cycles(&self, op: u32) -> u32 {
-        let load = op & (1 << 11) != 0;
-        match op >> 11 {
-            0b00000..=0b00111 => 1,
-            0b01000 => {
-                if op & (1 << 10) == 0 {
-                    match (op >> 6) & 15 {
-                        // Shifts by a register amount.
-                        2 | 3 | 4 | 7 => 2,
-                        0xD => 1 + Self::multiplier_cycles(self.r[(op & 7) as usize], true),
-                        _ => 1,
-                    }
-                } else if (op >> 8) & 3 == 3 {
-                    3
+        match THUMB_CYCLES[op as usize] {
+            DEPENDS => {
+                if op >> 11 == 0b01000 {
+                    // MUL: the multiplier's value says how long.
+                    1 + Self::multiplier_cycles(self.r[(op & 7) as usize], true)
                 } else {
-                    let to_pc = (op & 7) | ((op >> 4) & 8) == 15;
-                    1 + 2 * (to_pc && (op >> 8) & 3 != 1) as u32
+                    // A conditional branch, taken or not.
+                    if self.cond((op >> 8) & 15) { 3 } else { 1 }
                 }
             }
-            0b01001 => 3,
-            0b01010 | 0b01011 => {
-                if (op >> 9) & 7 <= 2 {
-                    2
-                } else {
-                    3
-                }
-            }
-            0b01100..=0b10011 => {
-                if load {
-                    3
-                } else {
-                    2
-                }
-            }
-            0b10100 | 0b10101 => 1,
-            0b10110 | 0b10111 => {
-                let n = (op & 0x1FF).count_ones();
-                match (op >> 8) & 15 {
-                    0x4 | 0x5 => n + 1,
-                    0xC | 0xD => n + 2 + 2 * (op >> 8 & 1),
-                    _ => 1,
-                }
-            }
-            0b11000 | 0b11001 => {
-                let n = (op & 0xFF).count_ones().max(1);
-                if load { n + 2 } else { n + 1 }
-            }
-            0b11010 | 0b11011 => {
-                let c = (op >> 8) & 15;
-                if c == 0xF || self.cond(c) { 3 } else { 1 }
-            }
-            0b11100 | 0b11111 => 3,
-            _ => 1,
+            n => n as u32,
         }
     }
 
@@ -1301,4 +1260,85 @@ impl Cpu {
             _ => self.undefined(pc, op),
         }
     }
+}
+
+/// In [`THUMB_CYCLES`]: the cycles depend on more than the opcode (a
+/// multiplication's operand, a conditional branch's flags).
+const DEPENDS: u8 = 0;
+
+/// Every Thumb opcode's cycles, worked out at compile time from the
+/// ARM7TDMI data sheet's counts: one look-up an instruction instead of a
+/// decode.
+static THUMB_CYCLES: [u8; 0x10000] = {
+    let mut table = [0u8; 0x10000];
+    let mut op = 0;
+    while op < 0x10000 {
+        table[op] = thumb_cycles_of(op as u32);
+        op += 1;
+    }
+    table
+};
+
+/// The cycles of a Thumb opcode, [`DEPENDS`] where they depend on more.
+const fn thumb_cycles_of(op: u32) -> u8 {
+    let load = op & (1 << 11) != 0;
+    let n = match op >> 11 {
+        0b00000..=0b00111 => 1,
+        0b01000 => {
+            if op & (1 << 10) == 0 {
+                match (op >> 6) & 15 {
+                    // Shifts by a register amount.
+                    2 | 3 | 4 | 7 => 2,
+                    0xD => return DEPENDS,
+                    _ => 1,
+                }
+            } else if (op >> 8) & 3 == 3 {
+                3
+            } else {
+                let to_pc = (op & 7) | ((op >> 4) & 8) == 15;
+                1 + 2 * (to_pc && (op >> 8) & 3 != 1) as u32
+            }
+        }
+        0b01001 => 3,
+        0b01010 | 0b01011 => {
+            if (op >> 9) & 7 <= 2 {
+                2
+            } else {
+                3
+            }
+        }
+        0b01100..=0b10011 => {
+            if load {
+                3
+            } else {
+                2
+            }
+        }
+        0b10100 | 0b10101 => 1,
+        0b10110 | 0b10111 => {
+            let n = (op & 0x1FF).count_ones();
+            match (op >> 8) & 15 {
+                0x4 | 0x5 => n + 1,
+                0xC | 0xD => n + 2 + 2 * (op >> 8 & 1),
+                _ => 1,
+            }
+        }
+        0b11000 | 0b11001 => {
+            let mut n = (op & 0xFF).count_ones();
+            if n == 0 {
+                n = 1;
+            }
+            if load { n + 2 } else { n + 1 }
+        }
+        0b11010 | 0b11011 => {
+            if (op >> 8) & 15 == 0xF {
+                3
+            } else {
+                return DEPENDS;
+            }
+        }
+        0b11100 | 0b11111 => 3,
+        _ => 1,
+    };
+    n as u8
 }
