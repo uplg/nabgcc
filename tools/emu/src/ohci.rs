@@ -93,15 +93,21 @@ pub trait UsbDevice {
     fn power_cycle(&mut self) {
         self.bus_reset();
     }
+    /// The device as the Wi-Fi stick, the one device a
+    /// [`crate::Snapshot`] knows how to copy.
+    fn as_stick(&self) -> Option<&crate::rt2573::Rt2573> {
+        None
+    }
 }
 
-pub struct Ohci {
+/// `D` is what is plugged in the port (see [`crate::soc::Soc`]).
+pub struct Ohci<D = Box<dyn UsbDevice>> {
     regs: [u32; 0x400],
     int_status: u32,
     int_enable: u32,
     port: u32,
     reset_left: u32,
-    pub device: Option<Box<dyn UsbDevice>>,
+    pub device: Option<D>,
     /// Transfers the controller could not carry out (bad pointers).
     pub errors: u32,
     pub frames: u64,
@@ -153,6 +159,29 @@ impl Ram<'_> {
 impl Default for Ohci {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl<D> Ohci<D> {
+    /// The same controller with `device` in its port, every other part
+    /// copied (every field named: see [`crate::soc::Soc::with_device`]).
+    pub(crate) fn with_device<E>(&self, device: Option<E>) -> Ohci<E> {
+        Ohci {
+            regs: self.regs,
+            int_status: self.int_status,
+            int_enable: self.int_enable,
+            port: self.port,
+            reset_left: self.reset_left,
+            device,
+            errors: self.errors,
+            frames: self.frames,
+            rhsc_level: self.rhsc_level,
+            stt_ohci: self.stt_ohci,
+            latched: self.latched,
+            toggles: self.toggles,
+            toggle_drops: self.toggle_drops,
+            bus_left: self.bus_left,
+        }
     }
 }
 
@@ -677,7 +706,7 @@ impl Ohci {
 
 /// Endpoint 0 bookkeeping shared by device models: collects the stages
 /// of a control transfer and hands complete requests to the model.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ControlPipe {
     setup: [u8; 8],
     data: Vec<u8>,

@@ -317,6 +317,9 @@ pub unsafe extern "C" fn nab_new(ptr: *const u8, len: usize) -> *mut World {
     let (mut machine, _) = Machine::from_file(unsafe { bytes(ptr, len) });
     let server = Rc::new(RefCell::new(Server::default()));
     let mut lan = Lan::new();
+    // The page runs for as long as it is open: nothing kept for a
+    // snapshot it never takes.
+    lan.keep_no_journal();
     let answering = server.clone();
     lan.handler = Box::new(move |request| answering.borrow_mut().answer(request));
     machine.lan = Some(lan);

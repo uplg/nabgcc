@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::board::Board;
 use crate::cpu::Bus;
-use crate::ohci::{self, Ohci};
+use crate::ohci::{self, Ohci, UsbDevice};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: usize = 128 * 1024;
@@ -114,7 +114,7 @@ enum FlashState {
 }
 
 /// Command sequencer of the internal flash.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FlashCtl {
     state: FlashState,
     busy_until: u64,
@@ -130,7 +130,7 @@ struct FlashCtl {
 /// a command byte; no sector erased twice with nothing written between,
 /// no word written twice with no erase between. The flash keeps what
 /// it knows of its sectors across resets and power cuts.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FlashRules {
     /// Breaches since the board was made, and the first few of them.
     pub breaches: u64,
@@ -249,7 +249,7 @@ pub enum ResetCause {
 }
 
 /// The I2C master, as far as the firmware's driver exercises it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct I2c {
     data: u8,
     active: bool,
@@ -272,7 +272,7 @@ enum ExtCycle {
 /// timed as chapter 7 of the ML67Q4050/4060 user's manual gives it.
 /// Internal flash and RAM sit on the processor bus and have no wait
 /// setting at all; they are taken to answer in one clock.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ExtBus {
     last: Option<ExtCycle>,
     /// Board time at which the last cycle released its chip select.
@@ -327,7 +327,7 @@ fn ext_gap(before: ExtCycle, off: u64, after: ExtCycle) -> u64 {
 /// in front of the shift register when FCR enables it, one holding
 /// register otherwise, each character taking its start, data, parity
 /// and stop bits at the divisor's baud rate.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct UartTx {
     fifo: VecDeque<u8>,
     /// The shift register is busy until this board time.
@@ -336,6 +336,7 @@ struct UartTx {
     thre_pending: bool,
 }
 
+#[derive(Clone)]
 struct Timer {
     enabled: bool,
     reload: u32,
@@ -367,7 +368,7 @@ impl Timer {
 /// The watchdog timer (manual chapter 11): a 16-bit counter clocked
 /// at APB_CLK/32 to /4096 that resets the chip, or raises interrupt 1,
 /// when it overflows.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Watchdog {
     running: bool,
     /// WDHLT, OFINTMODE, WDCKS. Kept across a watchdog reset.
@@ -422,7 +423,9 @@ impl Watchdog {
     }
 }
 
-pub struct Soc {
+/// The chip and its board. `D` is what is plugged in the USB port: a
+/// live device, or, in a [`crate::Snapshot`], the same as plain data.
+pub struct Soc<D = Box<dyn UsbDevice>> {
     /// Longest time, in board clocks, the watchdog ran without being
     /// fed (a bite counts as the end of such a time), and when it was
     /// last fed or started.
@@ -433,7 +436,7 @@ pub struct Soc {
     pub xram: Vec<u8>,
     /// RAM inside the USB controller, where its descriptors live.
     pub usb_ram: Vec<u8>,
-    pub ohci: Ohci,
+    pub ohci: Ohci<D>,
     next_frame: u64,
     pub cycles: u64,
     regs: BTreeMap<u32, u32>,
@@ -633,10 +636,6 @@ impl Soc {
         let n = image.len().min(FLASH_SIZE);
         self.flash[..n].copy_from_slice(&image[..n]);
         self.flash_rules.programmed(&self.flash);
-    }
-
-    pub fn millis(&self) -> u64 {
-        self.cycles * 1000 / CLOCK_HZ
     }
 
     /// Advance time by the cycles one instruction took and update what
@@ -1542,6 +1541,68 @@ impl Soc {
 
     fn fault(&mut self, addr: u32) {
         self.bus_faults.insert(addr);
+    }
+}
+
+impl<D> Soc<D> {
+    pub fn millis(&self) -> u64 {
+        self.cycles * 1000 / CLOCK_HZ
+    }
+
+    /// The same board with `device` in its USB port: every other part
+    /// copied, nothing shared. Every field is named, so that one added
+    /// to the board cannot be left out of a [`crate::Snapshot`].
+    pub(crate) fn with_device<E>(&self, device: Option<E>) -> Soc<E> {
+        Soc {
+            watchdog_longest: self.watchdog_longest,
+            watchdog_fed_at: self.watchdog_fed_at,
+            flash: self.flash.clone(),
+            iram: self.iram.clone(),
+            xram: self.xram.clone(),
+            usb_ram: self.usb_ram.clone(),
+            ohci: self.ohci.with_device(device),
+            next_frame: self.next_frame,
+            cycles: self.cycles,
+            regs: self.regs.clone(),
+            irq_lines: self.irq_lines,
+            cil: self.cil,
+            timer: self.timer.clone(),
+            i2c: self.i2c.clone(),
+            uart: self.uart.clone(),
+            wdt: self.wdt.clone(),
+            flash_ctl: self.flash_ctl.clone(),
+            ext: self.ext.clone(),
+            cpu_hz: self.cpu_hz,
+            cpu_cycle_rest: self.cpu_cycle_rest,
+            ext_wait: self.ext_wait,
+            ext_wait_total: self.ext_wait_total,
+            flash_erases: self.flash_erases,
+            flash_programs: self.flash_programs,
+            flash_sector_erases: self.flash_sector_erases,
+            flash_erase_ms: self.flash_erase_ms,
+            flash_program_us: self.flash_program_us,
+            flash_reads_while_busy: self.flash_reads_while_busy,
+            flash_rules: self.flash_rules.clone(),
+            cut_power_after_flash_ops: self.cut_power_after_flash_ops,
+            flash_first_op: self.flash_first_op,
+            flash_last_op: self.flash_last_op,
+            uart_tx: self.uart_tx.clone(),
+            board: self.board.clone(),
+            gpio_in: self.gpio_in,
+            pending_reset: self.pending_reset,
+            bus_faults: self.bus_faults.clone(),
+            unmodelled: self.unmodelled.clone(),
+            trace: self.trace.clone(),
+            i2c_jammed: self.i2c_jammed,
+            i2c_stretch_ms: self.i2c_stretch_ms,
+            i2c_stretch_until: self.i2c_stretch_until,
+            irq_lag: self.irq_lag,
+            falling_lines: self.falling_lines,
+            falling_until: self.falling_until,
+            illegal_irqs: self.illegal_irqs,
+            touched: self.touched,
+            feeds: self.feeds,
+        }
     }
 }
 

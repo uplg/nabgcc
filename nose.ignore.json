@@ -6,12 +6,12 @@
       "owner": "lapin"
     },
     {
-      "family_id": "d63b28ff046a6440",
+      "family_id": "3af926378c62e8d6",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (each SAE's own test vectors)",
       "owner": "lapin"
     },
     {
-      "family_id": "0d2ce4430135e3ca",
+      "family_id": "060e7ca8c0cb9140",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (SAE confirm)",
       "owner": "lapin"
     },
@@ -21,12 +21,12 @@
       "owner": "lapin"
     },
     {
-      "family_id": "e2f13863e5f47e82",
+      "family_id": "5dd8ff3c6c5a6a36",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (each SAE's own test vectors)",
       "owner": "lapin"
     },
     {
-      "family_id": "6161ae30cae5a6ad",
+      "family_id": "05b9caa0a12d4a8a",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },
@@ -46,7 +46,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "fbc7ffd77a64ce32",
+      "family_id": "eebddd7b924fefe0",
       "reason": "The IMA ADPCM encoder and decoder mirror each other; the encoder already reuses the decoder's state step.",
       "owner": "lapin"
     },
@@ -71,7 +71,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "0d3eb2acfccb32d4",
+      "family_id": "74dba73a6033ab34",
       "reason": "mp3_frame calls mpeg_rates; only a closing brace is shared.",
       "owner": "lapin"
     },
@@ -101,12 +101,12 @@
       "owner": "lapin"
     },
     {
-      "family_id": "52c7507e9ddee35c",
+      "family_id": "52b730bd80689638",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (SAE)",
       "owner": "lapin"
     },
     {
-      "family_id": "18085613de5341f7",
+      "family_id": "d8fd1cf41024fe3d",
       "reason": "The firmware's VS1003 driver against the emulator's model of the chip. Separate crates that may not depend on each other (the emulator never links firmware code; the fuzzer is built instrumented).",
       "owner": "lapin"
     },
@@ -141,7 +141,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "e756dfb7f9e5de41",
+      "family_id": "1fd8a8699b312c41",
       "reason": "The fuzzing harness's access point builds its own frames. Separate crates that may not depend on each other (the emulator never links firmware code; the fuzzer is built instrumented).",
       "owner": "lapin"
     },

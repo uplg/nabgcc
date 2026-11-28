@@ -101,7 +101,7 @@ fn cipher_of(alg: u32) -> Option<(Cipher, usize)> {
 }
 
 /// The air side of the stick, shared with whoever plays the access point.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Radio {
     pub tx: VecDeque<TxFrame>,
     pub rx: VecDeque<RxFrame>,
@@ -157,7 +157,11 @@ pub struct Radio {
 
 pub type SharedRadio = Rc<RefCell<Radio>>;
 
-pub struct Rt2573 {
+/// The stick. `R` is its link to the air: the [`Radio`] it shares with
+/// the access points, or, in a [`crate::Snapshot`], nothing (the radio
+/// is copied apart, and each copy of the machine links a stick of its
+/// own to a radio of its own).
+pub struct Rt2573<R = SharedRadio> {
     address: u8,
     pending_address: Option<u8>,
     configured: bool,
@@ -173,7 +177,7 @@ pub struct Rt2573 {
     out: Vec<u8>,
     inbound: Vec<u8>,
     in_pos: usize,
-    radio: SharedRadio,
+    radio: R,
 }
 
 fn device_descriptor() -> Vec<u8> {
@@ -542,7 +546,41 @@ impl Rt2573 {
     }
 }
 
+impl<R> Rt2573<R> {
+    /// The same stick linked to `radio`, every other part copied (every
+    /// field named: see [`crate::soc::Soc::with_device`]).
+    pub(crate) fn with_radio<S>(&self, radio: S) -> Rt2573<S> {
+        Rt2573 {
+            address: self.address,
+            pending_address: self.pending_address,
+            configured: self.configured,
+            ctrl: self.ctrl.clone(),
+            mem: self.mem.clone(),
+            bbp: self.bbp,
+            eeprom: self.eeprom,
+            rf_r2: self.rf_r2,
+            rf_r4: self.rf_r4,
+            tx_seq: self.tx_seq,
+            beacon_wait: self.beacon_wait,
+            beacons: self.beacons,
+            out: self.out.clone(),
+            inbound: self.inbound.clone(),
+            in_pos: self.in_pos,
+            radio,
+        }
+    }
+
+    /// Its link to the air.
+    pub(crate) fn radio(&self) -> &R {
+        &self.radio
+    }
+}
+
 impl UsbDevice for Rt2573 {
+    fn as_stick(&self) -> Option<&Rt2573> {
+        Some(self)
+    }
+
     fn bus_reset(&mut self) {
         self.address = 0;
         self.pending_address = None;

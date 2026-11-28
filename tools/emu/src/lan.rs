@@ -135,6 +135,9 @@ struct Connection {
     delivered: bool,
 }
 
+/// What answers the HTTP requests.
+pub type Handler = Box<dyn FnMut(&Request) -> Response>;
+
 pub struct Lan {
     wire: Wire,
     iface: Interface,
@@ -142,7 +145,7 @@ pub struct Lan {
     dns: SocketHandle,
     http: Vec<Connection>,
     /// Decides what every HTTP request gets back.
-    pub handler: Box<dyn FnMut(&Request) -> Response>,
+    pub handler: Handler,
     /// Requests served, in order.
     pub requests: Vec<Request>,
     /// When each answer was all acknowledged by the station, in board
@@ -158,6 +161,53 @@ pub struct Lan {
     pub datagrams: Vec<Datagram>,
     /// Addresses for specific names; everything else is the gateway.
     pub hosts: BTreeMap<String, [u8; 4]>,
+    /// Everything the host was given since it was made, when it keeps
+    /// it (see [`Lan::keep_no_journal`]).
+    journal: Option<Journal>,
+    /// Being brought up to the state of another: the answers it gave.
+    replaying: Option<Replay>,
+}
+
+/// What a host was given since it was made, in order, and what it
+/// answered: enough for a new host to be brought, call by call, to the
+/// same state. That is how a [`crate::Snapshot`] copies a host, smoltcp's
+/// state being no data that can be copied.
+#[derive(Clone, Default, PartialEq)]
+struct Journal {
+    calls: Vec<Call>,
+    /// The address each DNS query was given.
+    addresses: Vec<[u8; 4]>,
+    /// The answer to each HTTP request.
+    responses: Vec<Response>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Call {
+    Input(Vec<u8>),
+    /// A poll at every millisecond from the first to the last.
+    Polls(u64, u64),
+    SendUdp(u16, u16, Vec<u8>),
+}
+
+/// The answers of the host being copied, for its copy to give again.
+struct Replay {
+    addresses: std::vec::IntoIter<[u8; 4]>,
+    responses: std::vec::IntoIter<Response>,
+}
+
+/// A host as data: its journal, and what it holds that the journal
+/// does not bring back.
+#[derive(Clone)]
+pub(crate) struct Frozen {
+    journal: Journal,
+    tx: VecDeque<Vec<u8>>,
+    requests: Vec<Request>,
+    delivered_ms: Vec<u64>,
+    dns_queries: Vec<String>,
+    dhcp_messages: Vec<u8>,
+    leased_to: Option<[u8; 6]>,
+    datagrams: Vec<Datagram>,
+    hosts: BTreeMap<String, [u8; 4]>,
 }
 
 impl Default for Lan {
@@ -246,11 +296,45 @@ impl Lan {
             leased_to: None,
             datagrams: Vec::new(),
             hosts: BTreeMap::new(),
+            journal: Some(Journal::default()),
+            replaying: None,
+        }
+    }
+
+    /// Keep no journal of what the host is given: for a host that runs
+    /// for ever (the browser's), which then cannot be copied.
+    pub fn keep_no_journal(&mut self) {
+        self.journal = None;
+    }
+
+    /// The host as data, for a snapshot.
+    pub(crate) fn freeze(&self) -> Frozen {
+        let journal = self
+            .journal
+            .clone()
+            .expect("this LAN keeps no journal (Lan::keep_no_journal): a snapshot cannot copy it");
+        Frozen {
+            journal,
+            tx: self.wire.tx.clone(),
+            requests: self.requests.clone(),
+            delivered_ms: self.delivered_ms.clone(),
+            dns_queries: self.dns_queries.clone(),
+            dhcp_messages: self.dhcp_messages.clone(),
+            leased_to: self.leased_to,
+            datagrams: self.datagrams.clone(),
+            hosts: self.hosts.clone(),
+        }
+    }
+
+    fn note(&mut self, call: impl FnOnce() -> Call) {
+        if let Some(journal) = &mut self.journal {
+            journal.calls.push(call());
         }
     }
 
     /// An Ethernet frame arriving from a station.
     pub fn input(&mut self, frame: Vec<u8>) {
+        self.note(|| Call::Input(frame.clone()));
         self.note_datagram(&frame);
         if let Some(reply) = self.dhcp(&frame) {
             self.wire.tx.push_back(reply);
@@ -281,6 +365,7 @@ impl Lan {
     /// Send a UDP datagram from the gateway to the station that holds
     /// the lease. Returns false while nobody does.
     pub fn send_udp(&mut self, from_port: u16, to_port: u16, payload: &[u8]) -> bool {
+        self.note(|| Call::SendUdp(from_port, to_port, payload.to_vec()));
         let Some(station) = self.leased_to else {
             return false;
         };
@@ -354,6 +439,12 @@ impl Lan {
 
     /// Let the host work: its network stack, then its servers.
     pub fn poll(&mut self, now_ms: u64) {
+        if let Some(journal) = &mut self.journal {
+            match journal.calls.last_mut() {
+                Some(Call::Polls(_, last)) if *last + 1 == now_ms => *last = now_ms,
+                _ => journal.calls.push(Call::Polls(now_ms, now_ms)),
+            }
+        }
         let now = Instant::from_millis(now_ms as i64);
         self.iface.poll(now, &mut self.wire, &mut self.sockets);
         self.serve_dns();
@@ -373,7 +464,16 @@ impl Lan {
                 continue;
             };
             self.dns_queries.push(name.clone());
-            let address = self.hosts.get(&name).copied().unwrap_or(GATEWAY_IP);
+            let address = match &mut self.replaying {
+                Some(replay) => replay
+                    .addresses
+                    .next()
+                    .expect("a query more than the original"),
+                None => self.hosts.get(&name).copied().unwrap_or(GATEWAY_IP),
+            };
+            if let Some(journal) = &mut self.journal {
+                journal.addresses.push(address);
+            }
             let is_a = qtype == 1;
             let mut reply = query[..2].to_vec();
             reply.extend_from_slice(&[0x81, 0x80, 0, 1, 0, is_a as u8, 0, 0, 0, 0]);
@@ -407,6 +507,22 @@ impl Lan {
                 && let Some(request) = parse_request(&conn.inbox)
             {
                 let response = (self.handler)(&request);
+                if let Some(replay) = &mut self.replaying {
+                    let given = replay
+                        .responses
+                        .next()
+                        .expect("a request more than the original");
+                    assert!(
+                        response == given,
+                        "the server given to the copy answers {} {} otherwise than the \
+                         original's did: it is not the same server, in the same state",
+                        request.method,
+                        request.target
+                    );
+                }
+                if let Some(journal) = &mut self.journal {
+                    journal.responses.push(response.clone());
+                }
                 self.requests.push(request);
                 let reason = if response.status == 200 {
                     "OK"
@@ -438,6 +554,44 @@ impl Lan {
                 socket.close();
             }
         }
+    }
+}
+
+impl Frozen {
+    /// A new host brought to the state of the one frozen: given again,
+    /// in order, everything that one was; `handler`, as it was when that
+    /// one was made, is asked every request again, and has to answer
+    /// each as it was answered.
+    pub(crate) fn thaw(&self, handler: Handler) -> Lan {
+        let mut lan = Lan::new();
+        lan.handler = handler;
+        lan.replaying = Some(Replay {
+            addresses: self.journal.addresses.clone().into_iter(),
+            responses: self.journal.responses.clone().into_iter(),
+        });
+        for call in &self.journal.calls {
+            match call {
+                Call::Input(frame) => lan.input(frame.clone()),
+                Call::Polls(first, last) => (*first..=*last).for_each(|ms| lan.poll(ms)),
+                Call::SendUdp(from, to, payload) => {
+                    lan.send_udp(*from, *to, payload);
+                }
+            }
+        }
+        lan.replaying = None;
+        assert!(
+            lan.journal.as_ref() == Some(&self.journal),
+            "the copy of the host did not do as the original did"
+        );
+        lan.wire.tx = self.tx.clone();
+        lan.requests = self.requests.clone();
+        lan.delivered_ms = self.delivered_ms.clone();
+        lan.dns_queries = self.dns_queries.clone();
+        lan.dhcp_messages = self.dhcp_messages.clone();
+        lan.leased_to = self.leased_to;
+        lan.datagrams = self.datagrams.clone();
+        lan.hosts = self.hosts.clone();
+        lan
     }
 }
 

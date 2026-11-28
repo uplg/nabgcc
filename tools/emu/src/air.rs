@@ -211,6 +211,7 @@ enum Phase {
     Authorized,
 }
 
+#[derive(Clone)]
 struct Station {
     phase: Phase,
     /// The WPA or RSN element of the association request.
@@ -264,6 +265,7 @@ struct Rekey {
     next_ptk: Option<[u8; 64]>,
 }
 
+#[derive(Clone)]
 pub struct AccessPoint {
     pub ssid: String,
     pub bssid: Mac,
@@ -434,6 +436,7 @@ pub(crate) fn mac_header(fc0: u8, fc1: u8, a1: Mac, a2: Mac, a3: Mac, seq: &mut 
 
 /// A xorshift generator. The emulated ends draw their nonces from one
 /// seeded by their address, so that runs repeat.
+#[derive(Clone)]
 pub(crate) struct Rng(u64);
 
 impl Rng {

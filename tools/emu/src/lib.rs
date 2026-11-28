@@ -17,6 +17,7 @@ pub mod regmap;
 pub mod rfid;
 pub mod rt2573;
 pub mod sae;
+mod snapshot;
 pub mod soc;
 pub mod supplicant;
 pub mod testing;
@@ -27,6 +28,7 @@ pub mod web;
 
 use cpu::{Cpu, Trap};
 use rt2573::{Rt2573, SharedRadio};
+pub use snapshot::Snapshot;
 use soc::{ResetCause, Soc};
 
 /// MAC address in the emulated stick's EEPROM (a Violet prefix).

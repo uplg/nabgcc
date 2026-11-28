@@ -47,6 +47,7 @@ impl Ear {
     }
 }
 
+#[derive(Clone)]
 pub struct Board {
     /// Red, green, blue of each led, indexed by bytecode led number.
     /// Each is the driver's 7-bit current setting, 0 (off) to 127.

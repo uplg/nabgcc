@@ -124,6 +124,7 @@ struct Voice {
     released: Option<u32>,
 }
 
+#[derive(Clone)]
 pub struct Vs1003 {
     pub registers: [u16; 16],
     /// Finished tracks, oldest first.

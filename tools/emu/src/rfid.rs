@@ -40,7 +40,7 @@ impl Tag {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Reader {
     /// Tags within range, at most one per anticollision slot is seen.
     pub tags: Vec<Tag>,
