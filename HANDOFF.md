@@ -113,17 +113,31 @@ Done since:
   millisecond, at 1 Mb/s one takes 0.7 ms): `crowded.rs` is a stress
   test, not a building.
 
+- **A second review of the station** (modern at 026385a): a lost USB
+  packet's retransmission read as a descriptor (I1), frames opened
+  under the old pairwise key poisoning the new one's counter (I2), an
+  unanswered authentication kept alive by beacons (I3), an SA Query
+  answer ignored after a scan or a busy bytecode (I4), a WPA3 offer
+  learned from message 3 never forgotten (I5), frames in clear keeping
+  a gone access point "there" (m1), null frames answered on keyed
+  links (m3), WPA3's previous group key dropped (m4), EAPOL version 3
+  refused (m5): fixed, a test each that failed before
+  (`lapin/core/src/wifi.rs`, `tools/emu/tests/c_audit.rs`,
+  `wifi_review.rs`). Left for discussion: a commit of another status
+  still ends the password exchange (m2; its comment now says so), and
+  the first handshake's group key installed after message 4 (m6).
+
 Open:
 
 1. **cargo-mutants** only on Léonard's go; nose gates the code it adds.
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 113.0
-KB (115 692 bytes), the boot bytecode's 27.6 KB included, packed to 16
-KB, and the rescue core's 20 KB (20 316 bytes used of its 20 472, the
-first image's unpacker in them): 10.4 KB left (lapin-full.bin is 116 340
-bytes). `lapin-first.bin` is 80 603 bytes, 20 sectors and 1 317 bytes
+**Flash budget.** 124 KB below the settings sector. lapin takes 113.5
+KB (116 188 bytes), the boot bytecode's 27.6 KB included, packed to 16
+KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
+first image's unpacker in them): 9.9 KB left (lapin-full.bin is 116 836
+bytes). `lapin-first.bin` is 81 011 bytes, 20 sectors and 909 bytes
 short of a 21st. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
@@ -309,14 +323,17 @@ What the bytecode sees:
   access point before the disconnection): five ticks of the main loop
   (200 ms each) without a frame from the access point, about ten of
   its beacons, then three unicast probe requests a tick apart, and the
-  link is given up if none is answered (any frame from the access
-  point, a beacon, a probe response, data, counts). Counted in ticks,
+  link is given up if none is answered (its beacons and probe
+  responses count, and the frames its keys opened; on an open link
+  any data frame from it: a frame in clear with its address, which
+  anyone can send, no longer keeps a keyed link up). Counted in ticks,
   not on the clock: a scan, or a bytecode that keeps the loop from
   turning, is not taken for silence; a band too busy to hear every
   beacon still lets one through in a second (the scorecard's crowded,
   WPA3 and two-minute scenarios keep their link). While the program
   joins again, its authentication goes out once more as soon as the
-  access point's beacon is heard again, rather than at the end of the
+  access point's beacon is heard again (once a tick, three times at
+  most, the attempt's two seconds kept), rather than at the end of the
   two-second wait for an answer (open, WEP open system and WPA/WPA2
   only; WPA3's exchange and shared keys keep their own retries): back
   on the network 156 ms after the access point is on again (r3, thrown
@@ -353,8 +370,14 @@ What the access point and the air see:
   rates and the signal call for them; r3 has no case for those two
   rates and sends at 1 Mb/s, with a duration computed for the faster
   rate (its DHCP retries go out at 1 Mb/s, lapin's at 18). The signal
-  average is fed by the same frames in both (management frames from
-  the access point once associated, data frames from it).
+  average is fed by the access point's beacons and probe responses
+  once associated, and by the data frames its keys opened (any data
+  frame from it on an open link); r3 takes every management and data
+  frame with its address.
+- **Null frames** from the access point get a null frame back on an
+  open or WEP link only: on a WPA link one cannot be told from a
+  forged one (a null frame is never protected); r3 answers on any
+  link.
 - **EAPOL bodies**: messages 2 and 4 and the group key answer have
   their exact length; r3 adds 24 zero bytes.
 - **The handshake**: a message 1 sent again keeps the nonce and does
@@ -365,7 +388,8 @@ What the access point and the air see:
   always says TKIP; all four key slots are cleared on a join; a pairwise
   rekey on a running link is taken (r3 ignored it); 104-bit WEP keys
   are kept whole; the first CCMP frame is numbered 1; probe requests
-  carry a network name element. WPA2 with TKIP alone joins (r3 never
+  carry a network name element; EAPOL of 802.1X-2010 (version 3) is
+  taken, as wpa_supplicant does (r3 takes versions 1 and 2). WPA2 with TKIP alone joins (r3 never
   installs its group key, `tests/join.rs`).
 - **Shared-key authentication** with a challenge that is not 128 bytes
   ends the attempt at once and uses the first challenge element; r3
