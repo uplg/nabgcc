@@ -77,6 +77,15 @@ fn calls_pushing_a_mountain_of_locals_end_with_the_budget() {
     ]);
 }
 
+/// A collection whose chain of marked blocks, made up, closes on
+/// itself: the marking never ends.
+#[test]
+fn a_collection_down_a_ring_of_blocks_ends_with_the_budget() {
+    finishes(vec![
+        0x2c, 0x2c, 0x2c, 0x2c, 0x0a, 0x8a, 0x00, 0xc5, 0x5a, 0x0f, 0x8a, 0x32, 0x8a,
+    ]);
+}
+
 #[test]
 fn listswitch_down_a_cyclic_list_ends_with_the_budget() {
     finishes(cyclic(|f| {

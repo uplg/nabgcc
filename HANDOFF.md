@@ -178,11 +178,12 @@ halting the rabbit, clear text accepted on a keyed link, a forged
 rekey message locking it out until power-off, among them), all fixed
 with regression tests; the machine showed no panic and no divergence,
 only hangs the C one has too on hostile bytecode. The `vm` target's
-board counts the steps of the walks a bytecode can make endless, or nearly,
-without an instruction (a native down a cyclic list, a call's tail test
-down a ring of jumps, the collector through made-up blocks, a call
-pushing 65 535 locals) against its budget, through `Host::walk`, which only the
-fuzzer's build has (feature `walk`); they used to hang it. A
+board counts the steps of the walks a bytecode can make endless, or
+nearly, without an instruction (a native down a cyclic list, a call's
+tail test down a ring of jumps, the collector through made-up blocks
+or a ring of them, a call pushing 65 535 locals) against its budget,
+through `Host::walk`, which only the fuzzer's build has (feature
+`walk`); they used to hang it. A
 two-hour `vm_diff` run found the C machine of `lapin/cref` calling the
 host's memcmp for strcmp: macOS's gives -1 and 1 where newlib's, on the
 rabbit, gives the difference of the bytes, and AddressSanitizer's
