@@ -12,7 +12,8 @@
 //! | `D000_0000` + 1M         | external SRAM                          |
 //! | `F000_0000` + 8K         | ML60842 USB host controller and its RAM |
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::board::Board;
 use crate::cpu::Bus;
@@ -423,6 +424,39 @@ impl Watchdog {
     }
 }
 
+/// The registers' values by address, looked up at every access: a hash
+/// map on a hash that is the address itself, mixed (they are never
+/// walked in order). It starts with the registers whose value after a
+/// reset the manual gives, so that reading one never written does not
+/// have to look the value up in the register map each time.
+type Registers = HashMap<u32, u32, BuildHasherDefault<AddressHash>>;
+
+fn registers_at_reset() -> Registers {
+    crate::regmap::REGISTERS
+        .iter()
+        .filter_map(|&(addr, _, reset)| Some((addr, reset?)))
+        .collect()
+}
+
+/// A register's address, multiplied by an odd constant: enough to spread
+/// the addresses, all different, over the buckets.
+#[derive(Default)]
+struct AddressHash(u64);
+
+impl Hasher for AddressHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 << 8 | b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u32(&mut self, addr: u32) {
+        self.0 = (addr as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
 /// The chip and its board. `D` is what is plugged in the USB port: a
 /// live device, or, in a [`crate::Snapshot`], the same as plain data.
 pub struct Soc<D = Box<dyn UsbDevice>> {
@@ -444,7 +478,7 @@ pub struct Soc<D = Box<dyn UsbDevice>> {
     /// worked out again, after anything that moves one of them.
     due: u64,
     pub cycles: u64,
-    regs: BTreeMap<u32, u32>,
+    regs: Registers,
     /// Interrupt request lines, one bit per source (0..64).
     pub irq_lines: u64,
     cil: u32,
@@ -552,7 +586,7 @@ impl Soc {
             next_frame: FRAME_CYCLES,
             due: 0,
             cycles: 0,
-            regs: BTreeMap::new(),
+            regs: registers_at_reset(),
             irq_lines: 0,
             cil: 0,
             timer: Timer::default(),
@@ -612,7 +646,7 @@ impl Soc {
     pub fn reset(&mut self) {
         self.due = 0;
         self.watchdog_fed_at = self.cycles;
-        self.regs.clear();
+        self.regs = registers_at_reset();
         self.irq_lines = 0;
         self.cil = 0;
         self.timer = Timer::default();
