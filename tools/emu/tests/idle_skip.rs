@@ -1,60 +1,170 @@
 //! The emulator skips the turns of a loop that changes nothing
-//! (`Machine::skip_idle`). Whatever a firmware does, it must see and do
-//! the same with it as without: the same bytes on its serial port, the
-//! same frames on the air, the same restarts, the same requests; and
-//! take an interrupt at the same cycle.
+//! (`Machine::skip_idle`). Whatever a firmware does, it must do the
+//! same with it as without, to the board cycle: every register write at
+//! the same cycle, but the watchdog feeds (which are what a skip leaves
+//! out), and the same memories, console, restarts, frames on the air and
+//! requests at every tenth of a second. The CPU itself may be at another
+//! turn of the same loop at those times: it is not compared.
+//!
+//! Two runs side by side, one skipping, compared as they go, over the
+//! parts of a scenario where something is skipped: r3 joining a WPA2
+//! network (the boot, the scan), lapin joining it and fetching garenne
+//! (also the handshake, the address, the fetch, garenne's start), and r3
+//! writing lapin's first image with the flash's typical and slowest
+//! erase (the end of the write under the watchdog, its restart, lapin's
+//! start). Then a loop the firmwares do not have: one that jumps back
+//! with interrupts masked and opens them inside its turn.
 
 mod common;
 
+use common::{first_then_4242, lapin_first, on_network, r3, serve, serve_first, wpa2};
+use nabemu::soc::{FLASH_ERASE_MAX_MS, FLASH_ERASE_MS, USB_BASE};
 use nabemu::{Machine, metal};
 
-struct Seen {
-    console: Vec<u8>,
-    air: Vec<Vec<u8>>,
-    events: String,
-    requests: usize,
+/// The watchdog's control register, written by every feed.
+const WDTCON: u32 = 0xB7E0_0000;
+/// The serial port's registers.
+const UART0: std::ops::Range<u32> = 0xB7B0_0000..0xB7B0_0020;
+/// The USB controller's registers.
+const OHCI: std::ops::Range<u32> = USB_BASE..USB_BASE + 0x1000;
+/// How often the two runs are compared.
+const LOOK_MS: u64 = 100;
+
+/// Every register a firmware writes: the manual's, the serial port's,
+/// the USB controller's.
+fn every_register() -> Vec<u32> {
+    let mut all: Vec<u32> = nabemu::regmap::REGISTERS.iter().map(|r| r.0).collect();
+    all.extend(UART0.step_by(4));
+    all.extend(OHCI.step_by(4));
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
-fn run(image: &[u8], skip: bool) -> (Seen, u64) {
-    let mut m = common::serving(image, &metal::print_number(4242));
-    m.skip_idle = skip;
-    m.run_until_ms(25_000);
-    let seen = Seen {
-        console: m.soc.uart_tx.clone(),
-        air: m.radio.borrow().tx.iter().map(|t| t.data.clone()).collect(),
-        events: format!("{:?}", m.events),
-        requests: m.lan.as_ref().unwrap().requests.len(),
-    };
-    (seen, m.skipped)
+/// The register writes since the last look, but the watchdog feeds.
+fn writes(m: &mut Machine) -> Vec<(u64, u32, u32)> {
+    let (_, log) = m.soc.trace.as_mut().unwrap();
+    log.drain(..).filter(|w| w.1 != WDTCON).collect()
 }
 
-fn same_with_and_without(name: &str, image: &[u8]) {
+/// The frames the rabbit sent on the air.
+fn frames(m: &Machine) -> Vec<Vec<u8>> {
+    m.radio.borrow().tx.iter().map(|t| t.data.clone()).collect()
+}
+
+/// What `a` and `b` disagree on, if anything: the first different
+/// register write, or the first different part of the board.
+fn difference(a: &mut Machine, b: &mut Machine) -> Option<String> {
+    let (wa, wb) = (writes(a), writes(b));
+    if let Some(i) = (0..wa.len().max(wb.len())).find(|&i| wa.get(i) != wb.get(i)) {
+        let show = |w: Option<&(u64, u32, u32)>| {
+            w.map_or("nothing".into(), |&(c, addr, v)| {
+                format!("{v:#010x} to {addr:#010x} at cycle {c}")
+            })
+        };
+        return Some(format!(
+            "without the skip {}, with it {}",
+            show(wa.get(i)),
+            show(wb.get(i))
+        ));
+    }
+    let parts: [(&str, bool); 9] = [
+        ("internal RAM", a.soc.iram == b.soc.iram),
+        ("external RAM", a.soc.xram == b.soc.xram),
+        ("USB RAM", a.soc.usb_ram == b.soc.usb_ram),
+        ("flash", a.soc.flash == b.soc.flash),
+        ("console", a.soc.uart_tx == b.soc.uart_tx),
+        ("leds", a.soc.board.leds == b.soc.board.leds),
+        ("interrupt lines", a.soc.irq_lines == b.soc.irq_lines),
+        ("restarts", a.events == b.events),
+        ("frames on the air", frames(a) == frames(b)),
+    ];
+    let requests = |m: &Machine| m.lan.as_ref().map(|l| l.requests.len());
+    parts
+        .iter()
+        .find(|p| !p.1)
+        .map(|p| p.0.to_string())
+        .or_else(|| (requests(a) != requests(b)).then(|| "requests".into()))
+}
+
+/// Run `a` as it is and `b` skipping, to `to_ms` on the board's clock,
+/// comparing them as they go; how many register writes they made.
+fn same_with_and_without(name: &str, mut a: Machine, mut b: Machine, to_ms: u64) -> usize {
     // With the interrupt line seen late the emulator does not skip.
     if std::env::var_os("NABEMU_IRQ_LAG").is_some() {
-        return;
+        return 0;
     }
-    let ((a, _), (b, skipped)) = (run(image, false), run(image, true));
+    a.skip_idle = false;
+    b.skip_idle = true;
+    let skipped = b.skipped;
+    for m in [&mut a, &mut b] {
+        m.soc.trace = Some((every_register(), Vec::new()));
+    }
+    let mut t = a.soc.millis();
+    let mut seen = 0;
+    while t < to_ms {
+        t = (t + LOOK_MS).min(to_ms);
+        a.run_until_ms(t);
+        b.run_until_ms(t);
+        seen += a.soc.trace.as_ref().unwrap().1.len();
+        if let Some(what) = difference(&mut a, &mut b) {
+            panic!("{name}: not the same by {t} ms: {what}\n{}", b.console());
+        }
+    }
+    let skipped = b.skipped - skipped;
     eprintln!("{name}: {skipped} cycles skipped");
     assert!(skipped > 0, "nothing skipped: the test lost its point");
-    assert_eq!(
-        String::from_utf8_lossy(&a.console),
-        String::from_utf8_lossy(&b.console)
-    );
-    assert_eq!(a.events, b.events);
-    assert_eq!(a.requests, b.requests);
-    assert_eq!(a.air.len(), b.air.len(), "frames sent");
-    assert!(a.air == b.air, "the frames differ");
+    seen
 }
 
 #[test]
-fn r3_sees_the_same() {
-    same_with_and_without("r3", &common::r3());
+fn r3_joining() {
+    // r3 skips from its start to its handshake, at 7.8 s, then never.
+    let run = || on_network(&r3(), wpa2());
+    same_with_and_without("r3", run(), run(), 8_000);
 }
 
 #[test]
-fn lapin_sees_the_same() {
-    let Some(lapin) = common::lapin() else { return };
-    same_with_and_without("lapin", &lapin);
+fn lapin_fetching_garenne() {
+    let (Some(lapin), Some(garenne)) = (common::lapin(), common::garenne()) else {
+        return;
+    };
+    // Garenne fetched at 3.9 s.
+    let run = || {
+        let mut m = on_network(&lapin, wpa2());
+        serve(&mut m, garenne.clone());
+        m
+    };
+    same_with_and_without("lapin", run(), run(), 6_000);
+}
+
+/// r3 writes lapin's first image from 13.4 s, under the watchdog, which
+/// restarts it at the end; lapin's rescue core unpacks the application,
+/// restarted by the watchdog twice on the way, the last time at 23.2 s
+/// with the typical erase, 24.3 s with the slowest. Nothing is skipped
+/// from the write to there (it keeps the processor busy): the runs
+/// start just before, from a copy, and go on through lapin's start.
+fn writing_the_first_image(erase_ms: u64) {
+    let Some(first) = lapin_first() else { return };
+    let update = metal::flash_firmware(&first);
+    let mut m = on_network(&r3(), wpa2());
+    serve_first(&mut m, &update);
+    m.soc.flash_erase_ms = erase_ms;
+    m.run_until_ms(22_500);
+    let at = m.snapshot();
+    let copy = || at.resume_serving(first_then_4242(&update));
+    let name = format!("first image, {erase_ms} ms erases");
+    same_with_and_without(&name, copy(), copy(), 26_000);
+}
+
+#[test]
+fn r3_writing_the_first_image() {
+    writing_the_first_image(FLASH_ERASE_MS);
+}
+
+#[test]
+fn r3_writing_the_first_image_at_the_slowest_erase() {
+    writing_the_first_image(FLASH_ERASE_MAX_MS);
 }
 
 /// An ARM program, hand-assembled: what it needs of an assembler.
@@ -169,21 +279,13 @@ fn masked_loop(masked: usize) -> Vec<u8> {
 #[test]
 fn an_interrupt_pending_at_a_masked_loop_head_is_taken_in_time() {
     for masked in [10, 40] {
-        let acknowledged = |skip: bool| {
+        let run = || {
             let mut m = Machine::new(&masked_loop(masked));
             m.soc.ohci.device = None;
-            m.skip_idle = skip;
-            m.soc.trace = Some((vec![TMOVF], Vec::new()));
-            m.run_until_ms(30);
-            let at: Vec<u64> = m.soc.trace.unwrap().1.iter().map(|w| w.0).collect();
-            (at, m.skipped)
+            m
         };
-        let ((a, _), (b, skipped)) = (acknowledged(false), acknowledged(true));
-        assert!(a.len() >= 14, "the interrupts were not taken");
-        assert!(skipped > 0, "nothing skipped: the test lost its point");
-        assert_eq!(
-            a, b,
-            "{masked} masked: the interrupts taken at other cycles"
-        );
+        let writes = same_with_and_without(&format!("{masked} masked"), run(), run(), 30);
+        // The setup's, then two an interrupt, every 2 ms.
+        assert!(writes >= 2 * 14, "the interrupts were not taken");
     }
 }

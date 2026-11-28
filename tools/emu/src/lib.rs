@@ -175,10 +175,7 @@ impl Machine {
         let before = self.cpu.pc();
         let cycles = self.cpu.step(&mut self.soc);
         self.instructions += 1;
-        // The skip does not know the late line: none with it.
-        if self.skip_idle && !self.soc.irq_lag && self.cpu.pc() < before {
-            self.at_loop_head();
-        }
+        let backwards = self.cpu.pc() < before;
         // Before the firmware sets a stack, the register holds anything.
         let sp = self.cpu.r[13];
         if (soc::IRAM_BASE..soc::IRAM_BASE + soc::IRAM_SIZE as u32).contains(&sp) {
@@ -209,6 +206,13 @@ impl Machine {
             self.events.push(Event::Undefined { addr, opcode });
         }
         self.soc.tick(cycles);
+        // At the loop head once the branch back is counted, so that a
+        // turn is the time between two equal states whichever branch
+        // led there; not with a restart under way, nor with the late
+        // line, which the skip does not know.
+        if self.skip_idle && backwards && !self.soc.irq_lag && self.soc.pending_reset.is_none() {
+            self.at_loop_head();
+        }
         if self.soc.cycles >= self.next_air {
             self.next_air += soc::CLOCK_HZ / 1000;
             let now = self.soc.millis();
