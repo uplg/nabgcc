@@ -122,6 +122,7 @@ real chip reports in that case has not been checked.
 | `web/test/nabemu.test.ts` | the WebAssembly build under bun: joining, setup from a phone, the factory test, the world around the rabbit; on lapin, WPA3 and a power cut during an update put right from the rescue network |
 | `tests/garenne.rs` | the real application bytecode, when a build is around |
 | `tests/soak.rs` | garenne for minutes (`NABEMU_SOAK_MINUTES`, 3 by default) through group key renewals |
+| `tests/snapshot.rs` | a machine gone on from a snapshot does what the original does: console, frames, flash, requests; a copy shares nothing |
 | `tests/lapin.rs` | what only the Rust firmware in `../../lapin` has, when it is built: its banner, the radios it refuses, WPA3 on the ARM7 timed against the watchdog, the wait after a power cut, the interpreter's speed against the C one's |
 
 The tests that run a firmware run the released C image in `artifacts/`
@@ -130,6 +131,12 @@ The tests that run a firmware run the released C image in `artifacts/`
 
     NABEMU_FIRMWARE=lapin cargo test --release --test boot --test board --test join \
         --test link --test network --test setup --test rfid --test factory --test flash --test garenne
+
+A machine's state can be kept (`Machine::snapshot`) and gone on from
+as many times as wanted, each copy on its own (`src/snapshot.rs` says
+what is copied and how). The tests that cut the power at many points
+of one update, or try many things from one moment, run what leads
+there once (`from_each_point` in `tests/common`).
 
 Three of them pin down defects of r3 (search the tests for "Known
 defect"); on lapin, the same tests check the fixed behaviour.

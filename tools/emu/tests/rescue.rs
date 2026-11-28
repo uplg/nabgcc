@@ -7,9 +7,9 @@
 mod common;
 
 use common::{
-    RESCUE, in_parallel, lapin, lapin_first, lapin_target, on_network, open, page,
-    phone_on_the_rescue_network, rescue_network_up, restarted, serve_first, until, wait,
-    without_application,
+    RESCUE, first_then_4242, from_each_point, lapin, lapin_first, lapin_target, look, on_network,
+    open, page, phone_on_the_rescue_network, rescue_network_up, restarted, serve_first, until,
+    until_by, wait, without_application,
 };
 use nabemu::soc::ResetCause;
 use nabemu::{Event, Machine, metal};
@@ -238,31 +238,42 @@ fn the_rescue_core_refuses_what_is_not_a_rabbit_image() {
 
 /// Power cut at every point of an update, a step at a time: whatever
 /// was written, the rabbit comes back, on an application or on its
-/// rescue network, and never stays dark.
+/// rescue network, and never stays dark. Each cut goes on from one
+/// update, uncut, from the last look for the restart before the cut.
 #[test]
 fn a_power_cut_anywhere_in_an_update_leaves_a_rabbit_that_comes_back() {
     let Some(image) = lapin() else { return };
     // One erase per sector, one program per word: about 25 000 steps.
     let steps = (image.len() - RESCUE).div_ceil(4096) + (image.len() - RESCUE) / 4;
+    let cuts: Vec<u64> = (0..=16).map(|i| (steps * i / 16).max(1) as u64).collect();
+    let update = metal::flash_firmware(&image);
+    // The looks of `until(&mut m, 60_000, "the power cut", restarted)`.
+    let looks = |m: &mut Machine| look(m, 60_000, 20, "the power cut", restarted);
+    let done = |m: &Machine, at| m.soc.flash_programs + m.soc.flash_erases >= at;
     // Each cut on its own machine, all at once: one test, every core.
-    let outcomes = in_parallel(0..=16, |i| {
-        let at = (steps * i / 16).max(1) as u64;
-        let mut m = rabbit(&image, &metal::flash_firmware(&image));
-        m.soc.cut_power_after_flash_ops = Some(at);
-        until(&mut m, 60_000, "the power cut", restarted);
-        let said = m.console().len();
-        until(&mut m, 20_000, "the rabbit coming back", |m| {
-            let after = &m.console()[said..];
-            after.contains("secours: network up") || after.contains("lapin 0.1")
-        });
-        let rescued = m.console()[said..].contains("secours");
-        let how = if rescued {
-            "rescue network"
-        } else {
-            "application"
-        };
-        (at, how)
-    });
+    let outcomes = from_each_point(
+        &mut rabbit(&image, &update),
+        &cuts,
+        looks,
+        done,
+        |from, at| {
+            let mut m = from.resume_serving(first_then_4242(&update));
+            m.soc.cut_power_after_flash_ops = Some(at);
+            until_by(&mut m, 60_000, 20, "the power cut", restarted);
+            let said = m.console().len();
+            until(&mut m, 20_000, "the rabbit coming back", |m| {
+                let after = &m.console()[said..];
+                after.contains("secours: network up") || after.contains("lapin 0.1")
+            });
+            let rescued = m.console()[said..].contains("secours");
+            let how = if rescued {
+                "rescue network"
+            } else {
+                "application"
+            };
+            (at, how)
+        },
+    );
     for (at, how) in outcomes {
         eprintln!("cut after {at} of {steps} steps: {how}");
     }

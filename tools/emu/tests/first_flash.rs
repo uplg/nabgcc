@@ -13,10 +13,11 @@
 mod common;
 
 use common::{
-    RESCUE, in_parallel, lapin, lapin_first as first_image, on_network, open, r3, serve_first,
+    RESCUE, first_then_4242, from_each_point, lapin, lapin_first as first_image, on_network, open,
+    r3, serve_first, wait,
 };
-use nabemu::soc::{CLOCK_HZ, FLASH_ERASE_MAX_MS, FLASH_PROGRAM_US, ResetCause};
-use nabemu::{Event, Machine, metal};
+use nabemu::soc::{CLOCK_HZ, FLASH_ERASE_MAX_MS, FLASH_ERASE_MS, FLASH_PROGRAM_US, ResetCause};
+use nabemu::{Event, Machine, Snapshot, metal};
 
 /// What the rabbit is once the write is over (or cut).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,33 +63,66 @@ fn comes_back(m: &mut Machine, from: usize) -> After {
 /// the flash's erase time, the power cut after `cut` flash operations.
 /// Also what r3's write was.
 fn first_flash(image: &[u8], erase_ms: u64, cut: Option<u64>) -> (Machine, After, R3) {
+    let mut m = served(image);
+    m.soc.flash_erase_ms = erase_ms;
+    m.soc.cut_power_after_flash_ops = cut;
+    after_the_write(m)
+}
+
+/// r3 on its network, served the update to `image` first, the flash
+/// with its typical timings.
+fn served(image: &[u8]) -> Machine {
     let mut m = on_network(&r3(), open());
     serve_first(&mut m, &metal::flash_firmware(image));
-    m.soc.flash_erase_ms = erase_ms;
+    m.soc.flash_erase_ms = FLASH_ERASE_MS;
     m.soc.flash_program_us = FLASH_PROGRAM_US;
-    m.soc.cut_power_after_flash_ops = cut;
-    let by = 90_000;
-    let mut unfed_ms = 0;
-    while m.events.is_empty() && m.soc.millis() < by {
-        let step = if m.soc.flash_first_op.is_some() {
-            1
-        } else {
-            50
-        };
-        m.run_until_ms(m.soc.millis() + step);
-        if m.soc.flash_first_op.is_some() {
-            unfed_ms = unfed_ms.max(m.soc.watchdog_unfed() * 1000 / CLOCK_HZ);
-        }
+    m
+}
+
+/// The same, as `from` holds it.
+fn served_from(from: &Snapshot, image: &[u8]) -> Machine {
+    from.resume_serving(first_then_4242(&metal::flash_firmware(image)))
+}
+
+/// One turn of the watch over r3's write: 50 ms while nothing is
+/// written, a millisecond once something is, the longest the watchdog
+/// went unfed kept from then on. False once the write is over (r3
+/// restarted, was bitten, or lost its power), or 90 s gone.
+fn writes(m: &mut Machine, unfed_ms: &mut u64) -> bool {
+    if !m.events.is_empty() || m.soc.millis() >= 90_000 {
+        return false;
     }
+    let step = if m.soc.flash_first_op.is_some() {
+        1
+    } else {
+        50
+    };
+    m.run_until_ms(m.soc.millis() + step);
+    if m.soc.flash_first_op.is_some() {
+        *unfed_ms = (*unfed_ms).max(m.soc.watchdog_unfed() * 1000 / CLOCK_HZ);
+    }
+    true
+}
+
+/// From where `m` is, r3's write watched to its end (the watchdog from
+/// there), then what the rabbit is.
+fn after_the_write(mut m: Machine) -> (Machine, After, R3) {
+    let mut unfed_ms = 0;
+    while writes(&mut m, &mut unfed_ms) {}
     assert!(!m.events.is_empty(), "the update never ended");
     let r3 = R3 {
         unfed_ms,
         write_ms: write_ms(&m),
-        ops: m.soc.flash_programs + m.soc.flash_erases,
+        ops: done(&m),
     };
     let restarted = m.soc.uart_tx.len();
     let after = comes_back(&mut m, restarted);
     (m, after, r3)
+}
+
+/// The flash operations carried out so far.
+fn done(m: &Machine) -> u64 {
+    m.soc.flash_programs + m.soc.flash_erases
 }
 
 /// r3's write, up to its restart (or the bite, or the cut).
@@ -117,20 +151,30 @@ fn ops(image: &[u8]) -> u64 {
 }
 
 /// The power cut at sixteen points of r3 writing `image` (typical
-/// timings), all at once: after the first `i` of `parts` of its flash
-/// operations, `i` from 1 to 16. Once the rescue core (its first 20 KB)
-/// is whole, every cut leaves a rabbit on its rescue network; a cut
-/// after the last operation, lapin; one in the rescue core, a rabbit
-/// that never runs lapin. Known defect (K3): the earliest cut kills
+/// timings): after the first `i` of `parts` of its flash operations,
+/// `i` from 1 to 16, each going on from one write, uncut, at the last
+/// turn of its watch before the cut. Once the rescue core (its first
+/// 20 KB) is whole, every cut leaves a rabbit on its rescue network; a
+/// cut after the last operation, lapin; one in the rescue core, a
+/// rabbit that never runs lapin. Known defect (K3): the earliest cut kills
 /// the rabbit.
 fn cut_during_r3s_write(image: &[u8], parts: u64) {
     let total = ops(image);
     let core = ops(&image[..RESCUE]);
-    let results = in_parallel(1..=16, |i| {
-        let cut = total * i / parts;
-        let (_, after, _) = first_flash(image, nabemu::soc::FLASH_ERASE_MS, Some(cut));
-        (cut, after)
-    });
+    let cuts: Vec<u64> = (1..=16).map(|i| total * i / parts).collect();
+    let mut unfed_ms = 0;
+    let afters = from_each_point(
+        &mut served(image),
+        &cuts,
+        |m| writes(m, &mut unfed_ms),
+        |m, cut| done(m) >= cut,
+        |from, cut| {
+            let mut m = served_from(from, image);
+            m.soc.cut_power_after_flash_ops = Some(cut);
+            after_the_write(m).1
+        },
+    );
+    let results: Vec<(u64, After)> = cuts.into_iter().zip(afters).collect();
     eprintln!("rescue core: the first {core} of {total} operations");
     for (cut, after) in &results {
         eprintln!("cut after {cut:6}: {after:?}");
@@ -153,7 +197,7 @@ fn cut_during_r3s_write(image: &[u8], parts: u64) {
 #[test]
 fn r3_writes_lapin_whole_with_typical_flash_timings() {
     let Some(image) = lapin() else { return };
-    let (m, after, _) = first_flash(&image, nabemu::soc::FLASH_ERASE_MS, None);
+    let (m, after, _) = first_flash(&image, FLASH_ERASE_MS, None);
     eprintln!("written in {} ms, {:?}", write_ms(&m), m.events);
     assert_eq!(after, After::Lapin);
 }
@@ -196,38 +240,50 @@ fn a_power_cut_during_the_first_flash() {
 /// manual's slowest (50 ms an erase, 40 µs a word): r3 writes it whole
 /// with the watchdog unfed, within its 2097 ms; then the rescue core
 /// unpacks the application, writes it, and lapin runs. r3's sysFlash
-/// checks (its length, the five vectors) took it.
+/// checks (its length, the five vectors) took it. Both go on from r3
+/// served it, before it writes anything.
 #[test]
 fn r3_writes_the_first_image_within_the_watchdog_even_at_the_slowest_flash() {
     let (Some(first), Some(full)) = (first_image(), lapin()) else {
         return;
     };
-    let erase = [nabemu::soc::FLASH_ERASE_MS, FLASH_ERASE_MAX_MS];
-    let runs = in_parallel(erase, |erase_ms| {
-        let (m, after, r3) = first_flash(&first, erase_ms, None);
-        eprintln!(
-            "lapin-first.bin ({} bytes), {erase_ms} ms an erase: r3 writes it in \
-             {} ms, {} operations, the watchdog unfed {} ms at most: {} ms to \
-             spare of {WATCHDOG_MS}; then {after:?} after {:?}",
-            first.len(),
-            r3.write_ms,
-            r3.ops,
-            r3.unfed_ms,
-            WATCHDOG_MS.saturating_sub(r3.unfed_ms),
-            m.events
-        );
-        // r3 wrote it all and restarted itself, then the rescue
-        // core's two steps restarted twice.
-        assert!(r3.ops >= ops(&first), "r3 did not write it all");
-        assert_eq!(m.events.len(), 3, "{:?}", m.events);
-        assert_eq!(after, After::Lapin);
-        assert_eq!(
-            m.soc.flash[..full.len()],
-            full[..],
-            "the flash is lapin-full.bin"
-        );
-        r3
-    });
+    let erase = [FLASH_ERASE_MS, FLASH_ERASE_MAX_MS];
+    let mut unfed_ms = 0;
+    let before_the_write = |m: &Machine, _| m.soc.flash_first_op.is_some();
+    let watched = |m: &mut Machine| writes(m, &mut unfed_ms);
+    let runs = from_each_point(
+        &mut served(&first),
+        &erase,
+        watched,
+        before_the_write,
+        |from, erase_ms| {
+            let mut m = served_from(from, &first);
+            m.soc.flash_erase_ms = erase_ms;
+            let (m, after, r3) = after_the_write(m);
+            eprintln!(
+                "lapin-first.bin ({} bytes), {erase_ms} ms an erase: r3 writes it in \
+                 {} ms, {} operations, the watchdog unfed {} ms at most: {} ms to \
+                 spare of {WATCHDOG_MS}; then {after:?} after {:?}",
+                first.len(),
+                r3.write_ms,
+                r3.ops,
+                r3.unfed_ms,
+                WATCHDOG_MS.saturating_sub(r3.unfed_ms),
+                m.events
+            );
+            // r3 wrote it all and restarted itself, then the rescue
+            // core's two steps restarted twice.
+            assert!(r3.ops >= ops(&first), "r3 did not write it all");
+            assert_eq!(m.events.len(), 3, "{:?}", m.events);
+            assert_eq!(after, After::Lapin);
+            assert_eq!(
+                m.soc.flash[..full.len()],
+                full[..],
+                "the flash is lapin-full.bin"
+            );
+            r3
+        },
+    );
     // At the slowest, 100 ms to spare at least (the application packed
     // into a sector more would take about 90 of them); typically, more
     // than a third of the period.
@@ -332,10 +388,11 @@ fn a_damaged_first_image_is_not_installed() {
 }
 
 /// The power cut at every 32nd of the first start's unpacking and
-/// writing, by time. While the packed application is whole (the
-/// unpacking, the first step's writing of the sectors past it), the
-/// rabbit unpacks it again and comes back on lapin; once the second
-/// step writes over it, on the rescue network; never dead.
+/// writing, by time, each going on from one first start, uncut. While
+/// the packed application is whole (the unpacking, the first step's
+/// writing of the sectors past it), the rabbit unpacks it again and
+/// comes back on lapin; once the second step writes over it, on the
+/// rescue network; never dead.
 #[test]
 fn a_power_cut_anywhere_in_the_first_start_leaves_a_rabbit_that_comes_back() {
     let Some(first) = first_image() else { return };
@@ -345,16 +402,26 @@ fn a_power_cut_anywhere_in_the_first_start_leaves_a_rabbit_that_comes_back() {
     installed(&mut m, |_| {});
     let span = m.soc.millis();
     let blob = RESCUE..packed_end(&first);
-    let results = in_parallel(1..=32, |i| {
-        let at = span * i / 32;
-        let mut m = first_start(&flash);
-        m.run_until_ms(at);
-        let whole = m.soc.flash[blob.clone()] == first[blob.clone()];
-        m.power_cycle();
-        let said = m.soc.uart_tx.len();
-        let after = comes_back(&mut m, said);
-        (at, whole, after)
-    });
+    let cuts: Vec<u64> = (1..=32).map(|i| span * i / 32).collect();
+    let passed = |m: &Machine, at| m.soc.millis() >= at;
+    let results = from_each_point(
+        &mut first_start(&flash),
+        &cuts,
+        |m| {
+            wait(m, 50);
+            true
+        },
+        passed,
+        |from, at| {
+            let mut m = from.resume_serving(first_then_4242(&metal::print_number(4242)));
+            m.run_until_ms(at);
+            let whole = m.soc.flash[blob.clone()] == first[blob.clone()];
+            m.power_cycle();
+            let said = m.soc.uart_tx.len();
+            let after = comes_back(&mut m, said);
+            (at, whole, after)
+        },
+    );
     eprintln!("the first start takes {span} ms");
     for (at, whole, after) in &results {
         eprintln!("cut at {at:5} ms, packed application whole: {whole:5}: {after:?}");

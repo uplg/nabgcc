@@ -4,7 +4,10 @@
 
 mod common;
 
-use common::{RESCUE, lapin, ms, on_network, open, restarted, serving, until, wait};
+use common::{
+    RESCUE, answering, from_each_point, lapin, look, ms, on_network, open, restarted, serving,
+    until, until_by, wait,
+};
 use nabemu::crypto::crc32;
 use nabemu::metal;
 use nabemu::soc::ResetCause;
@@ -63,18 +66,29 @@ fn a_stick_that_stops_answering_never_freezes_the_rabbit() {
 
 /// A file cut inside the rescue core, sent as a firmware: refused with
 /// nothing erased (it used to rewrite the whole flash from sector 0).
+/// The rabbit boots to its request once: each file is the answer to it.
 #[test]
 fn an_image_cut_short_is_refused_with_nothing_erased() {
     let Some(image) = lapin() else { return };
-    for cut in [8192, RESCUE, RESCUE + 4096] {
-        let (m, before) = flashed(&image, &image[..cut]);
-        assert_eq!(
-            m.events[0],
-            Event::Reset(ResetCause::Watchdog),
-            "cut at {cut}"
-        );
-        assert_eq!(m.soc.flash_erases, 0, "cut at {cut}: something erased");
-        assert!(m.soc.flash == before, "cut at {cut}: the flash changed");
+    let cuts = [8192, RESCUE, RESCUE + 4096];
+    let flashing = |cut: usize| metal::boot_response(&metal::flash_firmware(&image[..cut]));
+    let mut m = serving(&image, &metal::flash_firmware(&image[..cuts[0]]));
+    let before = m.soc.flash.clone();
+    let looks = |m: &mut Machine| look(m, 60_000, 20, "the restart", restarted);
+    let asked = |m: &Machine, _| !m.lan.as_ref().unwrap().requests.is_empty();
+    let runs = from_each_point(&mut m, &cuts, looks, asked, |from, cut| {
+        let mut m = from.resume_serving(answering(flashing(cut)));
+        until_by(&mut m, 60_000, 20, "the restart", restarted);
+        (
+            m.events[0].clone(),
+            m.soc.flash_erases,
+            m.soc.flash == before,
+        )
+    });
+    for (cut, (event, erases, kept)) in cuts.into_iter().zip(runs) {
+        assert_eq!(event, Event::Reset(ResetCause::Watchdog), "cut at {cut}");
+        assert_eq!(erases, 0, "cut at {cut}: something erased");
+        assert!(kept, "cut at {cut}: the flash changed");
     }
 }
 

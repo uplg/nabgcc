@@ -7,10 +7,10 @@ pub mod bc;
 
 use nabemu::air::{AccessPoint, ApEvent, Security, Wpa3};
 use nabemu::config::{Config, Wifi};
-use nabemu::lan::{GATEWAY_IP, GATEWAY_MAC, LEASE_IP, Lan, Response};
+use nabemu::lan::{GATEWAY_IP, GATEWAY_MAC, LEASE_IP, Lan, Request, Response};
 use nabemu::visitor::Visitor;
 use nabemu::vs1003::Format;
-use nabemu::{DEFAULT_MAC, Machine, metal};
+use nabemu::{DEFAULT_MAC, Machine, Snapshot, metal};
 
 /// The home network: its name, its access point, its passphrase.
 pub const SSID: &str = "Terrier";
@@ -213,25 +213,36 @@ pub fn on_wpa3_network(image: &[u8]) -> Machine {
 /// A server that answers every request with `body`, as it is.
 pub fn serve(m: &mut Machine, body: Vec<u8>) {
     let mut lan = Lan::new();
-    lan.handler = Box::new(move |_| Response::ok(body.clone()));
+    lan.handler = Box::new(answering(body));
     m.lan = Some(lan);
+}
+
+/// That server's handler, as it starts: for a copy of a machine
+/// (`Snapshot::resume_serving`).
+pub fn answering(body: Vec<u8>) -> impl FnMut(&Request) -> Response {
+    move |_| Response::ok(body.clone())
 }
 
 /// A server that answers the first request with `first` (a bytecode),
 /// and every later one with a program that prints 4242.
 pub fn serve_first(m: &mut Machine, first: &[u8]) {
     let mut lan = Lan::new();
+    lan.handler = Box::new(first_then_4242(first));
+    m.lan = Some(lan);
+}
+
+/// That server's handler, as it starts.
+pub fn first_then_4242(first: &[u8]) -> impl FnMut(&Request) -> Response + use<> {
     let first = metal::boot_response(first);
     let later = metal::boot_response(&metal::print_number(4242));
     let mut served = false;
-    lan.handler = Box::new(move |_| {
+    move |_| {
         if std::mem::replace(&mut served, true) {
             Response::ok(later.clone())
         } else {
             Response::ok(first.clone())
         }
-    });
-    m.lan = Some(lan);
+    }
 }
 
 /// Run the board `ms` milliseconds more.
@@ -267,16 +278,29 @@ pub fn until_by(
     what: &str,
     done: impl Fn(&Machine) -> bool,
 ) -> u64 {
-    while !done(m) {
-        assert!(
-            m.soc.millis() < by_ms,
-            "{what}: not by {by_ms} ms\nap: {:?}\n{}",
-            m.air.first().map(|ap| &ap.events),
-            m.console()
-        );
-        wait(m, step_ms);
-    }
+    while look(m, by_ms, step_ms, what, &done) {}
     m.soc.millis()
+}
+
+/// One look of `until_by`: false once `done`, else `step_ms` more.
+pub fn look(
+    m: &mut Machine,
+    by_ms: u64,
+    step_ms: u64,
+    what: &str,
+    done: impl Fn(&Machine) -> bool,
+) -> bool {
+    if done(m) {
+        return false;
+    }
+    assert!(
+        m.soc.millis() < by_ms,
+        "{what}: not by {by_ms} ms\nap: {:?}\n{}",
+        m.air.first().map(|ap| &ap.events),
+        m.console()
+    );
+    wait(m, step_ms);
+    true
 }
 
 /// Whether the rabbit restarted, for whatever reason.
@@ -413,6 +437,43 @@ pub fn in_parallel<T: Send, R: Send>(
             .map(|item| s.spawn(move || run(item)))
             .collect();
         runs.into_iter().map(|r| r.join().unwrap()).collect()
+    })
+}
+
+/// The cases of a sweep, each going on from its own point of one run,
+/// none of them running again what leads there. The run is `m`, which
+/// `turn` drives one turn of the test's own loop at a time (false once
+/// that loop is over); a snapshot is taken before each turn, and a case
+/// whose point a turn reaches (`reached`, after it) goes on from the
+/// snapshot before that turn, with `case`, on a thread of its own: it
+/// runs that turn again, as it would have from power-on, and then the
+/// rest of its own. The points are in the order the run reaches them;
+/// those it never reaches go on from before its last turn. What each
+/// case gave, in the order of `points`.
+pub fn from_each_point<P: Copy + Send, R: Send>(
+    m: &mut Machine,
+    points: &[P],
+    mut turn: impl FnMut(&mut Machine) -> bool,
+    reached: impl Fn(&Machine, P) -> bool,
+    case: impl Fn(&Snapshot, P) -> R + Sync,
+) -> Vec<R> {
+    let case = &case;
+    std::thread::scope(|s| {
+        let mut cases = Vec::new();
+        let mut before = std::sync::Arc::new(m.snapshot());
+        while cases.len() < points.len() {
+            let going = turn(m);
+            while let Some(&point) = points.get(cases.len())
+                && (!going || reached(m, point))
+            {
+                let from = before.clone();
+                cases.push(s.spawn(move || case(&from, point)));
+            }
+            if going && cases.len() < points.len() {
+                before = std::sync::Arc::new(m.snapshot());
+            }
+        }
+        cases.into_iter().map(|c| c.join().unwrap()).collect()
     })
 }
 
