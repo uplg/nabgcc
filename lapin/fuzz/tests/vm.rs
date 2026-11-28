@@ -50,6 +50,14 @@ fn the_artifact_ends_with_the_budget() {
     ]);
 }
 
+/// Another, found by a two-hour run.
+#[test]
+fn the_second_artifact_ends_with_the_budget() {
+    finishes(vec![
+        0x80, 0xf7, 0x00, 0x00, 0x00, 0x22, 0xf7, 0x0b, 0x00, 0x00, 0x96, 0x24,
+    ]);
+}
+
 #[test]
 fn listswitch_down_a_cyclic_list_ends_with_the_budget() {
     finishes(cyclic(|f| {
