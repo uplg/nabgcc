@@ -9,7 +9,7 @@
 use crate::boot::{self, RESCUE_SIZE, Slots};
 use crate::flash;
 use crate::wifi::rt2573::{Stick, TxOptions};
-use crate::{timer, uart, watchdog};
+use crate::{board, led, timer, uart, watchdog};
 
 pub const IP: [u8; 4] = [192, 168, 0, 1];
 const CLIENT_IP: [u8; 4] = [192, 168, 0, 100];
@@ -21,6 +21,12 @@ const RETRY_MS: u32 = 300;
 /// With an application in place, the rescue core gives it another try
 /// after this long without a visit.
 const IDLE_MS: u32 = 10 * 60 * 1000;
+/// A checked image is written at a press of the rabbit's button, within
+/// this long: the network is open, and whoever is in its range must
+/// not be enough to change the firmware.
+const PRESS_MS: u32 = 60 * 1000;
+const RED: u32 = 0xFF0000;
+const BLUE: u32 = 0x0000FF;
 
 const PAGE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
 <!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
@@ -30,8 +36,8 @@ const PAGE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\
 fetch('/flash',{method:'POST',body:f.files[0]}).then(r=>r.text()).then(t=>m.textContent=t)\">\
 Envoyer</button></p><p id=m></p>\
 <p><a href=/restart>Red\xc3\xa9marrer sans rien changer</a></p>";
-const FLASHING: &[u8] =
-    b"HTTP/1.0 200 OK\r\n\r\nImage re\xc3\xa7ue, \xc3\xa9criture puis red\xc3\xa9marrage.\n";
+const FLASHING: &[u8] = b"HTTP/1.0 200 OK\r\n\r\nImage re\xc3\xa7ue. \
+Le lapin est bleu : appuie sur sa t\xc3\xaate dans la minute pour l'\xc3\xa9crire.\n";
 const REFUSED: &[u8] = b"HTTP/1.0 400 Bad Request\r\n\r\nCe n'est pas une image du lapin.\n";
 const RESTARTING: &[u8] = b"HTTP/1.0 200 OK\r\n\r\nRed\xc3\xa9marrage.\n";
 const NO_APP: &[u8] =
@@ -135,6 +141,11 @@ pub struct Rescue {
     heard_at: u32,
     /// How much of the request was searched for the end of its headers.
     scanned: usize,
+    /// The button was seen up since the image was checked, then down:
+    /// the press that writes it comes after (not one held since
+    /// before), and is remembered until the answer is through.
+    button_up: bool,
+    pressed: bool,
     frame: [u8; 1600],
 }
 
@@ -205,6 +216,8 @@ impl Rescue {
             last_visit: timer::millis(),
             heard_at: 0,
             scanned: 0,
+            button_up: false,
+            pressed: false,
             frame: [0; 1600],
         }
     }
@@ -288,6 +301,21 @@ impl Rescue {
             let through = self.tcp == Tcp::Listen
                 || (self.tcp == Tcp::Closing && self.ends.ours_acked)
                 || silent > 2000;
+            if let After::Flash(_) = self.after {
+                // Since the image was checked (`serve`).
+                if timer::since(self.last_visit) > PRESS_MS {
+                    uart::write(b"secours: no press, image dropped\n");
+                    self.after = After::Nothing;
+                    self.tcp = Tcp::Listen;
+                    led::set_all(RED);
+                }
+                let down = board::button();
+                self.button_up |= !down;
+                self.pressed |= down && self.button_up;
+                if !self.pressed {
+                    continue;
+                }
+            }
             if through && self.after != After::Nothing {
                 match self.after {
                     After::Flash(len) => {
@@ -697,6 +725,9 @@ impl Rescue {
                     to[done..done + n].copy_from_slice(&from[..n]);
                     done += n;
                 }
+                self.button_up = false;
+                self.pressed = false;
+                led::set_all(BLUE);
                 (FLASHING, After::Flash(length))
             } else {
                 (REFUSED, After::Nothing)

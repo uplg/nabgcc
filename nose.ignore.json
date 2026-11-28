@@ -26,7 +26,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "a61aa6c6b24beb20",
+      "family_id": "7c7cda12ab11bec6",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },
@@ -41,7 +41,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "88b302592261f6cd",
+      "family_id": "a26228d8a125111f",
       "reason": "The cipher mapped onto two different enums: the RT2573 driver's and the test link's.",
       "owner": "lapin"
     },
@@ -51,7 +51,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "867544d660a6187b",
+      "family_id": "d9873725e0042193",
       "reason": "The firmware's RSN element against the one a WPA3 test forges by hand; no shared whole line.",
       "owner": "lapin"
     },
@@ -368,6 +368,11 @@
     {
       "family_id": "d99f75777ce7c979",
       "reason": "At most one shared whole line: single statements or a matching token run; nothing to extract.",
+      "owner": "lapin"
+    },
+    {
+      "family_id": "0ce56e0cd2459888",
+      "reason": "The three shifts of a xorshift in the station tests' world and in the fuzzer's: no shared whole line, and the core's tests do not depend on the fuzz crate.",
       "owner": "lapin"
     }
   ]

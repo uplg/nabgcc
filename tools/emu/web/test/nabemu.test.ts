@@ -161,6 +161,10 @@ describe.skipIf(!lapin || !selftest)("lapin, the Rust firmware", () => {
     until(r, 60_000, (s) => s.phone?.address !== null);
     expect(visit(r, "/")).toContain("Lapin en secours");
     expect(visit(r, "/flash", lapin!)).toContain("200 OK");
+    // Checked; written at a press of the rabbit's button.
+    r.button(true);
+    r.run(200);
+    r.button(false);
     r.phoneLeave();
     until(r, 60_000, (_, text) => text.includes("4242"));
     expect(r.status().resets).toBe(2);

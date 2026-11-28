@@ -542,11 +542,13 @@ pub fn press(m: &mut Machine, held_ms: u64, then_ms: u64) {
     wait(m, then_ms);
 }
 
-/// A rabbit started with its button held for more than seven seconds,
-/// in its factory test.
+/// A rabbit started with its button held for more than seven seconds
+/// of its bytecode, in its factory test. (lapin's rescue core keeps
+/// the first second and a half of a button held at power-on for its own
+/// gesture: `hardening.rs`.)
 pub fn in_factory_test(image: &[u8]) -> Machine {
     let mut m = machine(image);
-    press(&mut m, 8000, 500);
+    press(&mut m, 9500, 500);
     m
 }
 

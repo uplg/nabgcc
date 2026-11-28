@@ -26,6 +26,12 @@ pub fn init() {
     irq::enable_system_timer();
 }
 
+/// Stop it again, nothing pending: as out of reset.
+pub fn stop() {
+    TMEN.write(0);
+    TMOVF.write(1);
+}
+
 pub(crate) fn on_tick() {
     // This handler is the only writer.
     MILLIS.set(MILLIS.get().wrapping_add(1));

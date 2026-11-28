@@ -13,7 +13,7 @@ use core::arch::{asm, global_asm};
 use lapin_fw::boot::{self, MAX_FAILED_BOOTS, Slots};
 use lapin_fw::rescue::Rescue;
 use lapin_fw::wifi::rt2573::Stick;
-use lapin_fw::{board, clock, led, timer, uart, watchdog};
+use lapin_fw::{board, clock, irq, led, timer, uart, watchdog};
 
 global_asm!(
     r#"
@@ -57,6 +57,50 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 const RED: u32 = 0xFF0000;
 
+/// How long the button must stay as it is to count, in milliseconds
+/// (its contacts bounce), and how long each half of the gesture below
+/// may take.
+const STEADY_MS: u32 = 30;
+const GESTURE_MS: u32 = 1500;
+
+/// The rescue core's own way in, which asks nothing of the
+/// application: the button held when the power comes, let go, and
+/// pressed again, each within a second and a half. The application's
+/// gestures all hold the button from the start (2 s for the setup, 8 s
+/// for the factory test, 20 s to ask for this core): held on, the
+/// button is theirs, a second and a half later. An application that
+/// starts, feeds the watchdog and never gets to read the button is
+/// still left by this one.
+fn asked_by_hand() -> bool {
+    if !board::button() {
+        return false;
+    }
+    // The millisecond tick, for the time this takes: interrupts go on
+    // (their handler is this core's, as in its rescue mode), and are
+    // put back as out of reset before anything else runs.
+    irq::init();
+    timer::init();
+    irq::irq_enable();
+    let (mut left, mut steady, mut released) = (GESTURE_MS, 0, false);
+    while left > 0 && steady < STEADY_MS {
+        timer::delay_ms(0);
+        left -= 1;
+        // Held, then let go (the second half begins), then held again.
+        if board::button() == released {
+            steady += 1;
+        } else {
+            steady = 0;
+        }
+        if steady == STEADY_MS && !released {
+            (left, steady, released) = (GESTURE_MS, 0, true);
+        }
+    }
+    irq::irq_disable();
+    timer::stop();
+    irq::init();
+    steady == STEADY_MS
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
     lapin_fw::start::link();
@@ -74,6 +118,7 @@ extern "C" fn main() -> ! {
     // The pins at rest (amplifier off, codec in reset, ears still) as
     // the C sets them early, before the time the check below takes.
     board::init();
+    let failed = if asked_by_hand() { boot::ASKED } else { failed };
     let app = boot::installed_app();
     if let Some(entry) = app.filter(|_| failed < MAX_FAILED_BOOTS) {
         // SAFETY: the application's reset code, at the address its whole

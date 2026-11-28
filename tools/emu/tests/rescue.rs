@@ -8,8 +8,8 @@ mod common;
 
 use common::{
     RESCUE, first_then_4242, from_each_point, lapin, lapin_target, look, on_network, open, page,
-    phone_on_the_rescue_network, rescue_network_up, restarted, serve_first, until, until_by, wait,
-    without_application,
+    phone_on_the_rescue_network, press, rescue_network_up, restarted, serve_first, until, until_by,
+    wait, without_application,
 };
 use nabemu::soc::ResetCause;
 use nabemu::{Event, Machine, metal};
@@ -120,6 +120,8 @@ fn a_power_cut_during_an_update_is_survived_and_put_right_from_a_phone() {
     assert!(page.contains("Lapin en secours"), "{page}");
     let answer = visit(&mut m, "/flash", Some(&image));
     assert!(answer.contains("200 OK"), "{answer}");
+    // Checked, and written at a press of the rabbit's button.
+    press(&mut m, 200, 0);
     until(&mut m, 30_000, "the restart on the new image", |m| {
         m.events.len() > 1
     });

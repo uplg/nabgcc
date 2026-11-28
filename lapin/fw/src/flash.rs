@@ -161,6 +161,9 @@ unsafe extern "C" fn flash_sector_from_ram(address: usize, data: *const u32) {
             i += 1;
         }
         FLACON.write_volatile(0x02);
+        // As the C after it forbids programming again: the caller's
+        // code is in the flash, which nothing may touch yet.
+        settle();
     }
 }
 
@@ -214,6 +217,8 @@ unsafe extern "C" fn flash_image_from_ram(image: *const u32, len: usize, to: usi
             let mut tries = 0;
             loop {
                 FLACON.write_volatile(0x02);
+                // Before the flash is read (the C's four `nop`).
+                settle();
                 let mut same = true;
                 let mut blank = true;
                 let mut offset = sector;

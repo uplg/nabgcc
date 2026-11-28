@@ -205,7 +205,7 @@ fn a_cut_image_from_another_build_is_refused() {
 mod rescue_network {
     use super::*;
     use common::{
-        PHONE, frame, page, phone, phone_on_the_rescue_network, rescue_network_up,
+        PHONE, frame, page, phone, phone_on_the_rescue_network, press, rescue_network_up,
         without_application,
     };
     use nabemu::rt2573::RxFrame;
@@ -318,16 +318,17 @@ mod rescue_network {
     /// A rabbit without an application, sent an image from a phone that
     /// is gone the moment the answer ("image received") goes out, and
     /// what `then` does to it: the image is written all the same, within
-    /// seconds. It never was, without the phone's acknowledgement (each
-    /// retransmission put the two seconds' wait back), and a
-    /// deauthentication or a new SYN of the connection threw the checked
-    /// image away.
+    /// seconds of the button's press. It never was, without the phone's
+    /// acknowledgement (each retransmission put the two seconds' wait
+    /// back), and a deauthentication or a new SYN of the connection
+    /// threw the checked image away.
     fn written_though_the_phone_is_gone(then: impl FnOnce(&mut Machine)) {
         let Some(image) = lapin() else { return };
         let mut m = rescued(&image);
         m.visitor.as_mut().unwrap().post("/flash", &image);
         to_the_answer(&mut m, b"Image re");
         then(&mut m);
+        press(&mut m, 200, 0);
         until(&mut m, 5000, "the image written", restarted);
         assert!(
             m.soc.flash[RESCUE..image.len()] == image[RESCUE..],
@@ -391,6 +392,105 @@ mod rescue_network {
         f.extend(ipv4);
         f.extend(tcp);
         f
+    }
+
+    /// A rabbit without an application and the image a phone sent it,
+    /// checked: the answer gone, nothing written yet.
+    fn holding_an_image(image: &[u8]) -> Machine {
+        let mut m = rescued(image);
+        let answer = page(&mut m, 60_000, |v| v.post("/flash", image));
+        assert!(answer.contains("appuie sur sa t"), "{answer}");
+        m
+    }
+
+    /// The rescue network is open: anyone in its range could send an
+    /// image, and it was written at once. Now the rabbit turns blue and
+    /// writes it at a press of its button; without one within a minute
+    /// the image is dropped, and the page answers again.
+    #[test]
+    fn an_image_is_written_only_at_a_press_of_the_button() {
+        let Some(image) = lapin() else { return };
+        let mut m = holding_an_image(&image);
+        wait(&mut m, 30_000);
+        assert!(!restarted(&m), "written without a press");
+        assert!(
+            m.soc.flash[RESCUE..RESCUE + 4096]
+                .iter()
+                .all(|b| *b == 0xFF)
+        );
+        until(&mut m, 40_000, "the image dropped", |m| {
+            m.console().contains("secours: no press, image dropped")
+        });
+        // Too late.
+        press(&mut m, 200, 0);
+        wait(&mut m, 3000);
+        assert!(!restarted(&m), "written after its minute");
+        let again = page(&mut m, 60_000, |v| v.get("/"));
+        assert!(again.contains("Lapin en secours"), "{again}");
+    }
+
+    /// The press comes after the image: a button held since before it
+    /// arrived (a book on the rabbit's head) writes nothing until it is
+    /// let go and pressed again.
+    #[test]
+    fn a_button_held_since_before_the_image_writes_nothing() {
+        let Some(image) = lapin() else { return };
+        let mut m = rescued(&image);
+        m.soc.board.button = true;
+        let answer = page(&mut m, 60_000, |v| v.post("/flash", &image));
+        assert!(answer.contains("200 OK"), "{answer}");
+        wait(&mut m, 5000);
+        assert!(!restarted(&m), "written by a button held all along");
+        m.soc.board.button = false;
+        wait(&mut m, 500);
+        press(&mut m, 200, 0);
+        until(&mut m, 5000, "the image written", restarted);
+    }
+
+    /// The rescue core's own way in: the button held when the power
+    /// comes, let go and pressed again. Nothing of it goes through the
+    /// application, which never runs here: one that starts, feeds the
+    /// watchdog and never reads the button (the 20 seconds' hold is its
+    /// to see) left no way to the rescue core but its own crashes.
+    #[test]
+    fn the_button_let_go_and_pressed_again_at_power_on_asks_for_the_rescue_core() {
+        let Some(image) = lapin() else { return };
+        let mut m = on_open_network(&image);
+        m.soc.board.button = true;
+        wait(&mut m, 400);
+        m.soc.board.button = false;
+        wait(&mut m, 300);
+        m.soc.board.button = true;
+        wait(&mut m, 300);
+        m.soc.board.button = false;
+        rescue_network_up(&mut m);
+        let c = m.console();
+        assert!(c.contains("secours: asked for"), "{c}");
+        assert!(!c.contains("lapin 0.1"), "the application ran:\n{c}");
+        assert!(m.events.is_empty(), "{:?}", m.events);
+    }
+
+    /// Short of the whole gesture, the application starts as ever: a
+    /// press let go, a contact that bounces, a second press too late.
+    #[test]
+    fn half_the_gesture_starts_the_application() {
+        let Some(image) = lapin() else { return };
+        // Each: when the button changes, from held at power-on, in ms.
+        for changes in [&[400][..], &[400, 410, 420, 430], &[400, 2500, 2800]] {
+            let mut m = on_open_network(&image);
+            m.soc.board.button = true;
+            let mut at = 0;
+            for change in changes {
+                wait(&mut m, change - at);
+                at = *change;
+                m.soc.board.button = !m.soc.board.button;
+            }
+            m.soc.board.button = false;
+            until(&mut m, 10_000, "the application", |m| {
+                m.console().contains("lapin 0.1")
+            });
+            assert!(!m.console().contains("secours"), "{}", m.console());
+        }
     }
 
     /// A rabbit on its application, the button held 20 seconds from
