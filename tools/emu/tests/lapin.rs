@@ -66,51 +66,118 @@ fn a_missing_wifi_stick_is_reported() {
     assert_eq!(m.events, []);
 }
 
-/// The firmware tunes the two radio chips that do 2.4 GHz only. A stick
-/// that names one of the others is refused, by name, before anything
-/// is written to its radio.
+/// The radio chips the RT2573 is sold with, as its calibration data
+/// numbers them: RT5226, RT2528, RT5225, RT2527.
+const RADIOS: std::ops::RangeInclusive<u8> = 1..=4;
+
+/// A stick that names a radio chip no RT2573 carries is refused, by
+/// name, before anything is written to its radio.
 #[test]
 fn a_stick_with_a_radio_it_cannot_tune_is_refused() {
     let Some(mut m) = lapin().as_deref().map(machine) else {
         return;
     };
-    m.radio.borrow_mut().rf_chip = 3;
+    m.radio.borrow_mut().rf_chip = 7;
     m.run_until_ms(6000);
     assert!(
-        m.console().contains("\nwifi: radio 03\n"),
+        m.console().contains("\nwifi: radio 07\n"),
         "{}",
         m.console()
     );
+    assert!(m.radio.borrow().rf_writes.is_empty());
     assert_eq!(m.events, []);
 }
 
-/// A stick with the RT2527 radio is tuned with that chip's own words:
-/// the rabbit finds its network and joins it.
+/// How a firmware sets the stick's radio up, on a stick with the radio
+/// chip `chip`: the first channel's synthesiser words (its first three
+/// rounds of four), the antenna and smart mode baseband registers
+/// written until then, and PHY_CSR1's RPI bit.
+fn first_tuning(image: &[u8], chip: u8) -> (Vec<u32>, Vec<(u8, u8)>, bool) {
+    let mut m = machine(image);
+    m.radio.borrow_mut().rf_chip = chip;
+    until_every(&mut m, 1, 6000, "the first tuning", |m| {
+        m.radio.borrow().rf_writes.len() >= 12
+    });
+    let radio = m.radio.borrow();
+    assert_eq!(radio.channel, 1, "radio {chip}: tuned nowhere");
+    let bbp = radio
+        .bbp_writes
+        .iter()
+        .filter(|(r, _)| matches!(r, 3 | 4 | 77 | 94))
+        .copied()
+        .collect();
+    (
+        radio.rf_writes[..12].to_vec(),
+        bbp,
+        radio.phy_csr1 & 0x1_0000 != 0,
+    )
+}
+
+/// Every radio chip is set up as r3 sets it up (`rt2501usb.c`): the
+/// same synthesiser words, antenna and smart mode, RPI mode. lapin
+/// tuned the RT2528 and the RT2527 only, and refused the two that also
+/// do 5 GHz, which r3 tunes: a rabbit with one would have had no
+/// network on lapin, not even the rescue one.
 #[test]
-fn a_stick_with_the_rt2527_radio_joins_too() {
+fn every_radio_chip_is_tuned_as_r3_tunes_it() {
+    let Some(image) = lapin() else { return };
+    let r3 = nabemu::elf::decode_sim(&common::r3()).unwrap();
+    for chip in RADIOS {
+        let ours = first_tuning(&image, chip);
+        let theirs = first_tuning(&r3, chip);
+        assert_eq!(ours, theirs, "radio {chip}: lapin, then r3");
+    }
+}
+
+/// On every radio chip the rabbit finds its network and joins it, on a
+/// channel far from the first.
+#[test]
+fn a_stick_with_any_radio_joins() {
     use nabemu::air::{AccessPoint, ApEvent, Security};
     use nabemu::config::{Config, Wifi};
 
-    let Some(mut m) = lapin().as_deref().map(machine) else {
-        return;
-    };
-    m.radio.borrow_mut().rf_chip = 4;
-    Config::new("Garenne", Wifi::Open).install(&mut m.soc.flash);
-    m.air.push(AccessPoint::new(
-        "Garenne",
-        [2, 0, 0, 0, 0, 0xA2],
-        11,
-        Security::Open,
-    ));
-    m.run_until_ms(15_000);
-    assert!(m.console().contains(" radio 04\n"), "{}", m.console());
-    assert!(
-        m.air[0].events.contains(&ApEvent::Associated {
-            sta: nabemu::DEFAULT_MAC
-        }),
-        "{:?}",
-        m.air[0].events
-    );
+    let Some(image) = lapin() else { return };
+    for chip in RADIOS {
+        let mut m = machine(&image);
+        m.radio.borrow_mut().rf_chip = chip;
+        Config::new("Garenne", Wifi::Open).install(&mut m.soc.flash);
+        m.air.push(AccessPoint::new(
+            "Garenne",
+            [2, 0, 0, 0, 0, 0xA2],
+            11,
+            Security::Open,
+        ));
+        m.run_until_ms(15_000);
+        let named = format!(" radio {chip:02}\n");
+        assert!(m.console().contains(&named), "{}", m.console());
+        assert!(
+            m.air[0].events.contains(&ApEvent::Associated {
+                sta: nabemu::DEFAULT_MAC
+            }),
+            "radio {chip}: {:?}",
+            m.air[0].events
+        );
+    }
+}
+
+/// And the rescue core raises its network on every radio chip: its
+/// beacons go out on channel 1.
+#[test]
+fn the_rescue_network_comes_up_on_any_radio() {
+    let Some(image) = lapin() else { return };
+    for chip in RADIOS {
+        let mut m = machine(&image);
+        m.radio.borrow_mut().rf_chip = chip;
+        m.soc.flash[common::APPLICATION_HEAD].fill(0xFF);
+        common::rescue_network_up(&mut m);
+        wait(&mut m, 500);
+        let radio = m.radio.borrow();
+        assert_eq!(radio.channel, 1, "radio {chip}");
+        assert!(
+            radio.tx.iter().any(|t| t.data.first() == Some(&0x80)),
+            "radio {chip}: no beacon"
+        );
+    }
 }
 
 /// The bench replays the WPA3 test vector of the standard and prints a

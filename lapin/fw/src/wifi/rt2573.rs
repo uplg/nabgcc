@@ -107,11 +107,16 @@ const EEPROM_TX_POWER: u16 = 0x46;
 const EEPROM_TSSI: u16 = 0x54;
 const EEPROM_FREQUENCY: u16 = 0x5E;
 
-/// The radio chips handled, as the stick's calibration data numbers
-/// them: the two that do 2.4 GHz only. The RT2528 is the one Ralink
-/// sold with the RT2571W; the RT2527 is kept in case some rabbits got
-/// it. The two that also do 5 GHz (RT5226, RT5225) are refused.
+/// The radio chips, as the stick's calibration data numbers them: all
+/// four the RT2573 is sold with, tuned as the C tunes them
+/// (`rt2501usb.c`) on 2.4 GHz. The RT2528 is the one Ralink sold with
+/// the RT2571W (the C's "notre carte"); the RT5226 takes its words, the
+/// RT5225 and RT2527 another set (21 bits a word, as Linux's rt73usb
+/// has them too). The two odd ones, RT5226 and RT5225, also do 5 GHz.
+/// Anything else is refused.
+const RF_5226: u8 = 1;
 const RF_2528: u8 = 2;
+const RF_5225: u8 = 3;
 const RF_2527: u8 = 4;
 
 const BBP_R94_DEFAULT: i8 = 6;
@@ -497,8 +502,10 @@ impl Stick {
         self.antenna = u16::from_le_bytes([bbp[0], bbp[1]]);
         self.auto_power = self.antenna & (1 << 9) != 0;
         match self.radio() {
-            RF_2528 => {}
-            RF_2527 => {
+            RF_5226 | RF_2528 => {}
+            RF_5225 | RF_2527 => {
+                // The RT5225's and the RT2527's "RF RPI mode", which the
+                // C turns on for those two.
                 let value = self.read(PHY_CSR1)?;
                 self.write(PHY_CSR1, value | 0x1_0000)?;
             }
@@ -557,7 +564,13 @@ impl Stick {
         let mut r4 = self.bbp_read(4)? & !0x23;
         let r77 = self.bbp_read(77)? & 0xFC;
         let frame_type_mask = !((((self.antenna >> 6) & 1) as u8) << 5);
-        r4 |= 0x21;
+        // The radios that also do 5 GHz take bit 5 clear, as the C
+        // sets them.
+        r4 |= if matches!(self.radio(), RF_5226 | RF_5225) {
+            0x01
+        } else {
+            0x21
+        };
         r4 &= frame_type_mask;
         self.bbp_write(77, r77)?;
         self.bbp_write(3, r3)?;
@@ -609,10 +622,10 @@ impl Stick {
         } else {
             power as u32
         };
-        // Synthesiser words: the two radio chips differ by their length
-        // (20 bits, 21 for the RT2527) and a few fixed bits, the
+        // Synthesiser words: the two sets differ by their length (20
+        // bits, 21 for the RT5225 and RT2527) and a few fixed bits, the
         // frequency is in the second and fourth.
-        let rt2527 = self.radio() == RF_2527;
+        let rt2527 = matches!(self.radio(), RF_5225 | RF_2527);
         let (r1, r2_base, r3_base, r4_base) = if rt2527 {
             (0x9500_2CCC, 0x9500_4786, 0x9506_8455, 0x950F_FA00)
         } else {
@@ -632,9 +645,10 @@ impl Stick {
             (r3_power << 9) | (r3_base & 0xFFFF_C1FF),
             (r4 & !0x0003_F000) | self.frequency_offset << 12,
         ];
-        // The C leaves the RT2528's "smart mode" bit as it is (R3 0x80)
-        // and clears it for the RT2527, as here; rt73usb sets it for the
-        // RT2528, but rabbits have always run the C's value.
+        // The C leaves the RT2528's and RT5226's "smart mode" bit as it
+        // is (R3 0x80) and clears it for the RT5225 and RT2527, as here;
+        // rt73usb sets it for the first two, but rabbits have always run
+        // the C's value.
         if rt2527 {
             let r3 = self.bbp_read(3)?;
             self.bbp_write(3, r3 & 0xFE)?;

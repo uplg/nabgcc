@@ -29,6 +29,7 @@ const KEY_ENTRY_SIZE: usize = 32;
 const MAC_CSR2: usize = 0x3008;
 const MAC_CSR12: usize = 0x3030;
 const TXRX_CSR0: usize = 0x3040;
+const PHY_CSR1: usize = 0x3084;
 const PHY_CSR3: usize = 0x308C;
 const PHY_CSR4: usize = 0x3090;
 
@@ -114,9 +115,11 @@ pub struct Radio {
     /// Protected frames received that failed to decrypt, by cause.
     pub rx_cipher_errors: [u64; 4],
     /// The RF chip the stick carries, as its calibration data numbers
-    /// them: 2 an RT2528 (also what 0 stands for), 4 an RT2527. Each
-    /// tunes only on its own synthesiser words; the other two (1 an
-    /// RT5226, 3 an RT5225) are named to the firmware but not modelled.
+    /// them: 1 an RT5226, 2 an RT2528 (also what 0 stands for), 3 an
+    /// RT5225, 4 an RT2527. Each tunes only on its own synthesiser
+    /// words on 2.4 GHz (20 bits for the first two, 21 for the others,
+    /// as `rt2501usb.c` and Linux's rt73usb write them); any other
+    /// number tunes nowhere.
     pub rf_chip: u8,
     /// The bulk endpoint out answers NAK to every packet while set: a
     /// stick that has stopped taking frames to send.
@@ -153,6 +156,10 @@ pub struct Radio {
     pub rx_any_length: bool,
     /// Every baseband register write, in order: (register, value).
     pub bbp_writes: Vec<(u8, u8)>,
+    /// Every word shifted out to the RF chip, in order.
+    pub rf_writes: Vec<u32>,
+    /// PHY_CSR1 as last written (bit 16: the RF chip's RPI mode).
+    pub phy_csr1: u32,
 }
 
 pub type SharedRadio = Rc<RefCell<Radio>>;
@@ -262,6 +269,9 @@ impl Rt2573 {
         if start <= PHY_CSR4 && PHY_CSR4 + 4 <= end {
             self.rf_access();
         }
+        if start <= PHY_CSR1 && PHY_CSR1 + 4 <= end {
+            self.radio.borrow_mut().phy_csr1 = self.word(PHY_CSR1);
+        }
         if start <= TXRX_CSR0 + 3 && TXRX_CSR0 < end {
             self.radio.borrow_mut().rx_enabled = self.word(TXRX_CSR0) & (1 << 16) == 0;
         }
@@ -296,6 +306,7 @@ impl Rt2573 {
     /// PHY_CSR4 was written: a word was shifted out to the RF chip.
     fn rf_access(&mut self) {
         let w = self.word(PHY_CSR4);
+        self.radio.borrow_mut().rf_writes.push(w);
         match w & 3 {
             2 => self.rf_r2 = w,
             3 => self.rf_r4 = w,
@@ -303,12 +314,12 @@ impl Rt2573 {
         }
         self.mem[PHY_CSR4..PHY_CSR4 + 4].copy_from_slice(&(w & 0x7FFF_FFFF).to_le_bytes());
         // Channel from the synthesiser words (two channels share an R2
-        // value, R4 tells them apart). An RT2527 takes words of 21 bits
-        // with other fixed bits than the RT2528's 20: a chip sent the
-        // other's words tunes nowhere.
+        // value, R4 tells them apart). An RT5225 or RT2527 takes words
+        // of 21 bits with other fixed bits than the RT5226's and
+        // RT2528's 20: a chip sent the other set tunes nowhere.
         let (bits, r2_base) = match self.radio.borrow().rf_chip {
-            0 | 2 => (20, 0x0784),
-            4 => (21, 0x4784),
+            0..=2 => (20, 0x0784),
+            3 | 4 => (21, 0x4784),
             _ => (0, 0),
         };
         let fits = |w: u32| (w >> 24) & 0x1F == bits;
