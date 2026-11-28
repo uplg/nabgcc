@@ -2074,27 +2074,27 @@ impl Station {
             // whatever the sender wrote, in clear: not to be believed.
             return None;
         }
-        match frame[0] & 0xF0 {
+        let subtype = frame[0] & 0xF0;
+        let body = &frame[24..len];
+        let eapol = subtype == 0x00 && body.len() >= 8 && body[..8] == LLC_EAPOL;
+        let keyed = matches!(self.security, Security::Psk { .. } | Security::Sae { .. });
+        if self.mode == Mode::Managed && keyed && !decrypted && !eapol {
+            // In clear on a keyed link: not from the key holder. A null
+            // frame too: never protected, it cannot be told from a
+            // forged one, and its answer would go at anyone's asking
+            // (the stick's acknowledgement is what an access point's
+            // poll waits for).
+            return None;
+        }
+        if self.ap_keyed && !decrypted {
+            // The access point uses the pairwise key: nothing comes in
+            // clear from it any more, not even the handshake. (Until
+            // then a message 3 sent again in clear, message 4 lost, is
+            // let in and answered.)
+            return None;
+        }
+        match subtype {
             0x00 => {
-                let body = &frame[24..len];
-                let eapol = body.len() >= 8 && body[..8] == LLC_EAPOL;
-                let keyed = matches!(self.security, Security::Psk { .. } | Security::Sae { .. });
-                if self.mode == Mode::Managed
-                    && keyed
-                    && !decrypted
-                    && frame[1] & 0x40 == 0
-                    && !eapol
-                {
-                    // In clear on a keyed link: not from the key holder.
-                    return None;
-                }
-                if self.ap_keyed && !decrypted {
-                    // The access point uses the pairwise key: nothing
-                    // comes in clear from it any more, not even the
-                    // handshake. (Until then a message 3 sent again in
-                    // clear, message 4 lost, is let in and answered.)
-                    return None;
-                }
                 // EAPOL is the firmware's, never the bytecode's, in any
                 // mode (`rt2501_receive`); and answered only on a link
                 // that has keys to agree on.
@@ -3327,6 +3327,25 @@ mod tests {
         msg2[81..97].fill(0);
         assert_eq!(mic, hmac_md5(&s.ptk[..16], &[&msg2]));
         assert_eq!(s.keys, KeyState::Msg3);
+    }
+
+    /// A null frame from the access point's address got an answer on
+    /// any link, while the check of what comes in clear on a keyed link
+    /// looked at the other data frames alone: anyone could have the
+    /// rabbit send, under its keys, as often as they liked. A null frame
+    /// is never protected, so on a keyed link one from the access point
+    /// cannot be told from a forged one: answered on an open link alone
+    /// (the stick acknowledges it anyway, which is what an access
+    /// point's poll waits for).
+    #[test]
+    fn a_null_frame_in_clear_is_answered_on_an_open_link_alone() {
+        for (security, answers) in [(Security::Open, 1), (WPA2, 0)] {
+            let mut s = running(security);
+            let mut air = Air::default();
+            let f = frame([0x48, 0x02], &OWN, &AP, &AP, &[]);
+            input(&mut s, &mut air, &f, false);
+            assert_eq!(air.sent.len(), answers, "{:?}", s.security);
+        }
     }
 
     /// 802.1X-2010 numbers its frames version 3, and wpa_supplicant takes
