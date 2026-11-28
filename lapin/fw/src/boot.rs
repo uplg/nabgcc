@@ -241,33 +241,17 @@ pub fn installed_rescue() -> &'static [u8] {
 }
 
 /// The first words of every image the C firmware's builds (r3's, and
-/// Violet's before) have opened on, from its `sys/asm/init.s`: five
-/// `ldr pc, [pc, #0x18]`, a `nop`, two `ldr pc, [pc, #0x14]`, each
-/// vector with a literal of its own. lapin's vectors share their
-/// literals, so they read otherwise whatever the build.
-const C_VECTORS: [u32; 8] = [
-    0xE59F_F018,
-    0xE59F_F018,
-    0xE59F_F018,
-    0xE59F_F018,
-    0xE59F_F018,
-    0xE1A0_0000,
-    0xE59F_F014,
-    0xE59F_F014,
-];
+/// Violet's before) have opened on, from its `sys/asm/init.s`, as the
+/// flash holds them: five `ldr pc, [pc, #0x18]`, a `nop`, two `ldr pc,
+/// [pc, #0x14]`, each vector with a literal of its own. lapin's vectors
+/// share their literals, so they read otherwise whatever the build.
+const C_VECTORS: [u8; 32] = *b"\x18\xf0\x9f\xe5\x18\xf0\x9f\xe5\x18\xf0\x9f\xe5\
+    \x18\xf0\x9f\xe5\x18\xf0\x9f\xe5\x00\x00\xa0\xe1\x14\xf0\x9f\xe5\x14\xf0\x9f\xe5";
 
-/// Whether `image` is the C firmware's: its vectors, their seven
-/// literals inside the flash, a length r3's own check takes (4 KB up to
-/// the settings sector).
+/// Whether `image` is the C firmware's: its vectors, and a length r3's
+/// own check takes (4 KB up to the settings sector).
 pub fn is_c_image(image: &[u8]) -> bool {
-    (0x1000..=APP_END - flash::BASE).contains(&image.len())
-        && C_VECTORS
-            .iter()
-            .enumerate()
-            .all(|(i, v)| word(image, 4 * i) == Some(*v))
-        && (8..15).all(|i| {
-            word(image, 4 * i).is_some_and(|a| (flash::BASE..APP_END).contains(&(a as usize)))
-        })
+    (0x1000..=APP_END - flash::BASE).contains(&image.len()) && image[..32] == C_VECTORS
 }
 
 /// What part of `image` an update writes, from where; `None`: refused,

@@ -10,7 +10,7 @@ C firmware with a bytecode, and only with his yes.
 Each line names the test that shows it.
 
 1. **The first image is `lapin-first.bin`**, not `lapin-full.bin`.
-   `lapin/build.sh` makes both. `lapin-first.bin` (81.1 KB) is the rescue
+   `lapin/build.sh` makes both. `lapin-first.bin` (81.9 KB) is the rescue
    core as in `lapin-full.bin` (its 20 KB, trailer included), then the
    application packed to 62.7 % (`lapin/pack`, `lapin/core/src/pack.rs`:
    LZ77 with an adaptive binary coder, two probabilities a context,
@@ -41,7 +41,7 @@ Each line names the test that shows it.
    spare) and 1940 ms with the manual's slowest, 50 ms an erase and 40
    µs a word (157 ms to spare) (`first_flash::r3_writes_the_first_image_within_the_watchdog_even_at_the_slowest_flash`,
    which fails under 100 ms to spare). One sector more would cost about 97 ms at the slowest; the image
-   is 766 bytes short of one (`build.sh` prints that number; the application must not grow
+   is 18 bytes short of one (`build.sh` prints that number; the application must not grow
    past it unnoticed). `lapin-full.bin` takes 1973 ms typically and is
    bitten at the slowest (`first_flash::with_the_slowest_flash_r3_is_bitten_mid_write_and_the_rescue_core_takes_over`).
    r3's sysFlash checks (a length from 4 KB to 124 KB, five `ldr pc`
@@ -89,7 +89,8 @@ Each line names the test that shows it.
    the rescue core after three failed starts
    (`rescue::a_chip_that_never_sets_rststatus_still_reaches_the_rescue_core`).
    The application prints how each start came:
-   `start: watchdog 1 ram kept 1 rststatus seen 1 failed 01`.
+   `start 70 01`, in hexadecimal: the flags (10 RSTSTATUS set, 20 the
+   RAM kept the words, 40 RSTSTATUS seen set), then the failed starts.
 
    **"Well" means the server reached.** The application confirms
    itself to the rescue core once the boot bytecode has started the
@@ -154,9 +155,9 @@ read on the console (115200 baud) or to watch:
   point; r3's setup mode does the same.
 - **Its radio type**: `wifi <address> radio NN` at boot (item 14).
 - **RSTSTATUS**: set by a watchdog reset and kept across it, cleared by
-  a power-on and by the key write to INTST: the `start:` line after a
-  power-on says `watchdog 0`, after a restart `watchdog 1` (item 6).
-- **The internal RAM across a watchdog reset**: `ram kept 1` after a
+  a power-on and by the key write to INTST: the `start` line's flags after a
+  power-on lack 10, after a restart have it (item 6).
+- **The internal RAM across a watchdog reset**: flag 20 in the `start` line after a
   restart; without it the rescue core never counts beyond one failed
   start (the button still brings it).
 - **The flash**: its real erase and program times, aged sectors (each

@@ -161,12 +161,14 @@ Open:
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 114.6
-KB (117 308 bytes), the boot bytecode's 27.6 KB included, packed to 16
-KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
-first image's unpacker in them): 8.8 KB left (lapin-full.bin is 117 956
-bytes). `lapin-first.bin` is 81 579 bytes, 20 sectors and 341 bytes
-short of a 21st (the string natives in ARM code took 470 of them). The curve and the
+**Flash budget.** 124 KB below the settings sector. lapin takes 115.6
+KB (118 424 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
+included, packed to 16 KB, and the rescue core's 20 KB (20 364 bytes
+used of its 20 472, the first image's unpacker in them): 7.8 KB left.
+`lapin-first.bin` is 81 902 bytes, 20 sectors and 18 bytes short of a
+21st (the string natives in ARM code took 470 bytes of the margin, the
+rescue path's fixes 323; the boot report and the C image's test were
+shortened to keep it). The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
@@ -576,7 +578,7 @@ the flash unfed by its own routine: `lapin-full.bin` takes 1951 ms of
 the watchdog's 2097 with the flash's typical timings, and with the
 manual's slowest (50 ms an erase, 40 µs a word) it is bitten after
 21577 of 28558 operations. So the first image, which the server sends
-an r3 rabbit once, is `lapin-first.bin` (81.1 KB, from `lapin/build.sh`
+an r3 rabbit once, is `lapin-first.bin` (81.9 KB, from `lapin/build.sh`
 through `lapin/pack`): the same rescue core, then the application
 packed to 62.7 % (`lapin/core/src/pack.rs`: LZ77 and an adaptive binary
 coder, rANS with two 16-bit probabilities a context, a fast and a slow
@@ -588,7 +590,7 @@ apart, which the packer finds side by side; xz's best with the same
 dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
 unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
 1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 766 bytes short of one, and `build.sh` prints that number. At its first start the rescue
+more costs about 97 ms; the image is 18 bytes short of one, and `build.sh` prints that number. At its first start the rescue
 core finds no application but the packed one, unpacks it into the
 external RAM behind a copy of itself (3.3 s; its probabilities live in
 the external RAM too, the rescue core's stack has no room for them), checks its CRC and

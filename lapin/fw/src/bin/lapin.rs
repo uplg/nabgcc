@@ -86,7 +86,7 @@ extern "C" fn main() -> ! {
             } else if vm.host.station.mode == Mode::Master {
                 station_since = timer::millis();
             } else if timer::since(station_since) > UNREACHED_MS {
-                uart::write(b"lapin: no server reached, restarting\n");
+                uart::write(b"lapin: no server\n");
                 watchdog::reset_now();
             }
         }
@@ -104,23 +104,17 @@ extern "C" fn main() -> ! {
 const UNREACHED_MS: u32 = 10 * 60 * 1000;
 
 /// How this start came, as the rescue core found it (`boot::Slots`),
-/// for the serial console: whether RSTSTATUS said the watchdog, whether
-/// the internal RAM kept the counting words, whether RSTSTATUS has been
-/// seen set (the chip sets it), and the failed starts counted. What a
-/// real rabbit says here checks the manual's table 11-2.
+/// for the serial console, "start FF NN" in hexadecimal: the flags
+/// (`boot::BITTEN` 10, RSTSTATUS said the watchdog; `KEPT` 20, the
+/// internal RAM kept the counting words; `TRUSTED` 40, RSTSTATUS has
+/// been seen set), then the failed starts counted. What a real rabbit
+/// says here checks the manual's table 11-2. Short: the first image
+/// has few bytes to spare.
 fn start_report() {
-    use lapin_fw::boot::{BITTEN, KEPT, Slots, TRUSTED};
-    let (flags, failed) = Slots::report();
-    uart::write(b"start:");
-    for (bit, name) in [
-        (BITTEN, &b" watchdog "[..]),
-        (KEPT, b" ram kept "),
-        (TRUSTED, b" rststatus seen "),
-    ] {
-        uart::write(name);
-        uart::write(if flags & bit != 0 { b"1" } else { b"0" });
-    }
-    uart::write(b" failed ");
+    let (flags, failed) = lapin_fw::boot::Slots::report();
+    uart::write(b"start ");
+    uart::hex8(flags as u8);
+    uart::write(b" ");
     uart::hex8(failed as u8);
     uart::write(b"\n");
 }
