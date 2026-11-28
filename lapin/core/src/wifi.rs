@@ -1039,6 +1039,7 @@ impl Station {
         self.state = State::Scan;
         link.set_bssid(&[0; 6]);
         let own = link.mac();
+        let began = link.millis();
         for channel in 1..=14 {
             link.set_channel(channel);
             let at = self.header(&own, 0x40, 0, &BROADCAST, &BROADCAST);
@@ -1081,6 +1082,13 @@ impl Station {
             }
         }
         self.state = held;
+        // An SA Query under way: its answer, if any, was thrown away
+        // with what was not an announcement, and the time off the
+        // channel is not the access point's silence: the procedure's
+        // clock stood still for the scan, and a request goes at once.
+        let now = link.millis();
+        self.sa_query.start = self.sa_query.start.wrapping_add(now.wrapping_sub(began));
+        self.sa_query.next = now;
         if held != State::Idle {
             let bssid = self.bssid;
             link.set_bssid(&bssid);
@@ -3098,6 +3106,8 @@ mod tests {
         calls: Vec<char>,
         /// Frames opened by the stick that wait to be taken.
         queued: u32,
+        /// How far the clock goes at each pause (a scan's waits).
+        pause_ms: u32,
     }
 
     impl Link for Air {
@@ -3129,7 +3139,9 @@ mod tests {
         }
         fn set_beacon(&mut self, _: Option<&[u8]>) {}
         fn set_answer_rates(&mut self, _: u16) {}
-        fn pause(&mut self) {}
+        fn pause(&mut self) {
+            self.now += self.pause_ms;
+        }
         fn random(&mut self, out: &mut [u8]) {
             // Never twice the same.
             self.drawn += 1;
@@ -3923,6 +3935,42 @@ mod tests {
             assert!(got.is_some(), "{pn}");
         }
         assert!(input_numbered(&mut s, &mut air, &unicast, true, 3).is_none());
+    }
+
+    /// A scan while an SA Query runs (a deauthentication in clear came,
+    /// reason 7: forged, or the access point lost the keys): the scan,
+    /// which reads announcements alone, threw the answer away, and its
+    /// 1.7 s off the channel ran the procedure's second out. The link
+    /// was given up though the access point held it: a forged
+    /// deauthentication and a scan ended a protected link. The scan's
+    /// time no longer counts, and a request goes again after it.
+    #[test]
+    fn a_scan_does_not_run_an_sa_query_out() {
+        let mut s = running(Security::Sae { h2e: false });
+        let mut air = Air::default();
+        s.install_pairwise(&mut air, false);
+        let deauth = frame([0xC0, 0], &OWN, &AP, &AP, &[7, 0]);
+        input(&mut s, &mut air, &deauth, false);
+        assert_eq!(s.sa_query.sent, 1);
+        air.pause_ms = 1;
+        let mut buffer = [0u8; 2400];
+        s.scan(&mut air, None, &mut buffer, &mut |_| {});
+        assert!(air.now > SA_QUERY_MAX_MS);
+        s.poll(&mut air);
+        assert_eq!((s.state, s.sa_query.sent), (State::Run, 2));
+        // Its answer, under the keys, ends the procedure.
+        let [a, b] = s.sa_query.ids[1];
+        let mut f = frame([0xD0, 0], &OWN, &AP, &AP, &[8, 1, a, b]);
+        let len = f.len();
+        f.resize(len + ccmp::OVERHEAD, 0);
+        let tk = s.soft.as_ref().unwrap().tk;
+        let n = ccmp::protect(&tk, 0, 1, &mut f, len);
+        f.truncate(n);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(s.sa_query.sent, 0);
+        air.now += SA_QUERY_MAX_MS;
+        s.poll(&mut air);
+        assert_eq!(s.state, State::Run);
     }
 
     /// The access point mode answers an authentication of any sequence
