@@ -265,7 +265,9 @@ impl Machine {
         if let Some(last) = self.idle
             && same(&last, &now)
             && self.soc.at_board_pace()
-            && !(self.cpu.irq_line && self.cpu.cpsr & 0x80 == 0)
+            // An interrupt pending, even masked here: the turn may open
+            // the window to it.
+            && !self.soc.irq_asserted()
         {
             let turn = now.cycles - last.cycles;
             let next = self.soc.next_event().min(self.next_air);
