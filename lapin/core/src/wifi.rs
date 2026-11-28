@@ -2991,8 +2991,11 @@ impl Station {
 
     /// A frame of the password exchange from the access point. What does
     /// not fit (another algorithm, our own commit reflected, values out
-    /// of range, a confirm that does not check) is dropped silently, as
-    /// 802.11 says: going idle on it let anyone end the exchange.
+    /// of range, a confirm that does not check) is dropped silently:
+    /// going idle on it let anyone end the exchange. A commit whose
+    /// status is not ours (a refusal, or an answer in the other method)
+    /// still ends it, and nothing proves who sent it: anyone in range
+    /// can end an exchange that way, until the bytecode tries again.
     #[inline(never)]
     fn input_sae(
         &mut self,
