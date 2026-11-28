@@ -107,13 +107,15 @@ fn r3_drops_its_link_for_a_scan() {
     });
 }
 
-/// The access point out of range for two minutes and more: the rabbit
-/// gives the link up (no beacon, no answer to its probes), the access
-/// point, which heard nothing, still holds the protected association (hostapd lets
-/// an inactive station be for five minutes). Back in range, the
-/// rabbit's fresh association is turned away (status 30, come back) and
-/// the access point asks the holder of the old keys (SA Query); no one
-/// answers under them, and the rabbit, coming back as told, is let in.
+/// The access point out of range for ten seconds: the rabbit gives the
+/// link up (beacons lost, its probes unanswered: about 2.4 s), while
+/// the access point, which heard nothing, still holds the protected
+/// association (hostapd lets an inactive station be for five minutes).
+/// Back in range, the rabbit's fresh association is turned away (status
+/// 30, come back) and the access point asks the holder of the old keys
+/// (SA Query); no one answers under them, and the rabbit, coming back as
+/// told, is let in. Ten seconds is four times what the rabbit needs to
+/// give the link up.
 #[test]
 fn after_a_drop_it_rejoins_a_wpa3_network_that_held_it() {
     let Some(image) = common::lapin() else { return };
@@ -122,7 +124,7 @@ fn after_a_drop_it_rejoins_a_wpa3_network_that_held_it() {
     assert_eq!(handshakes(&m), 1);
     // Out of range: neither end hears the other.
     m.air[0].channel = 11;
-    wait(&mut m, 130_000);
+    wait(&mut m, 10_000);
     m.air[0].channel = 6;
     until(&mut m, 40_000, "back on the network", |m| {
         handshakes(m) == 2 && authorized(m)
