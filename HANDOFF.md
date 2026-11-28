@@ -161,7 +161,11 @@ one. About 10 CPU-hours found seven station bugs (a short EAPOL frame
 halting the rabbit, clear text accepted on a keyed link, a forged
 rekey message locking it out until power-off, among them), all fixed
 with regression tests; the machine showed no panic and no divergence,
-only hangs the C one has too on hostile bytecode.
+only hangs the C one has too on hostile bytecode. The `vm` target's
+board counts the steps of the walks a bytecode can make endless without
+an instruction (a native down a cyclic list, a call's tail test down a
+ring of jumps) against its budget, through `Host::walk`, which only the
+fuzzer's build has (feature `walk`); they used to hang it.
 
 **Soak.** Two hours of garenne with sound on command, dances, ears,
 tags, group rekeys every 30 s, pairwise rekeys every 10 minutes and an

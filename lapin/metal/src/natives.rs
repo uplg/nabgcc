@@ -276,6 +276,8 @@ impl<H: Host> Vm<'_, H> {
     /// `sysListswitch`: the value paired with `key` in a list of pairs.
     pub(crate) fn listswitch(&self, mut p: i32, key: i32) -> i32 {
         while p != NIL {
+            #[cfg(feature = "walk")]
+            self.host.walk();
             let q = val(self.fetch(p, 0));
             if q != NIL && self.fetch(q, 0) == key {
                 return self.fetch(q, 1);
@@ -288,6 +290,8 @@ impl<H: Host> Vm<'_, H> {
     /// `sysListswitchstr`: the same, keys compared as C strings.
     pub(crate) fn listswitchstr(&self, mut p: i32, key: i32) -> i32 {
         while p != NIL {
+            #[cfg(feature = "walk")]
+            self.host.walk();
             let q = val(self.fetch(p, 0));
             if q != NIL {
                 let r = val(self.fetch(q, 0));

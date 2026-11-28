@@ -5,4 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "The Metal virtual machine that runs the rabbit's bytecode, as the C firmware runs it"
 
+[features]
+# `Host::walk`, for the fuzzer's board; the firmware never has it.
+walk = []
+
 [dependencies]

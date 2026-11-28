@@ -1,11 +1,12 @@
 //! A board for the bytecode machine: deterministic, quick, holding the
 //! machine to the contract of `Host` (ears 1 and 2, settings inside
 //! their sector, scan results that exist), and stopping it after a
-//! budget of instructions.
+//! budget of instructions and walks (`Host::walk`).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
-use lapin_metal::{Auth, Host, Memory, Motor, ScanResult};
+use lapin_metal::{Auth, Host, Memory, Motor, ScanResult, Vm};
 
 use crate::Stop;
 use crate::input::Input;
@@ -14,6 +15,8 @@ pub struct Board {
     pub console: Vec<u8>,
     now: u32,
     steps: u64,
+    /// Steps of the natives' walks, counted against the same budget.
+    walked: Cell<u64>,
     budget: u64,
     settings: Vec<u8>,
     rx: VecDeque<(Vec<u8>, [u8; 6])>,
@@ -33,6 +36,7 @@ impl Board {
             console: Vec::new(),
             now: 0,
             steps: 0,
+            walked: Cell::new(0),
             budget,
             settings: vec![0xFF; 4096],
             rx,
@@ -69,7 +73,15 @@ impl Host for Board {
         // before when it came with every instruction.
         self.steps += 256;
         self.now = self.now.wrapping_add(128);
-        if self.steps > self.budget {
+        if self.steps + self.walked.get() > self.budget {
+            std::panic::panic_any(Stop);
+        }
+    }
+    fn walk(&self) {
+        // A step of a walk as an instruction: a cyclic list ends with
+        // the budget, as on the rabbit with the watchdog.
+        self.walked.set(self.walked.get() + 1);
+        if self.steps + self.walked.get() > self.budget {
             std::panic::panic_any(Stop);
         }
     }
@@ -219,6 +231,44 @@ pub fn memory() -> Box<Memory> {
 /// A bytecode from fuzzed parts: globals, code and a function table
 /// whose sizes agree, so that the code runs rather than the loader
 /// stopping at the first size.
+/// The `vm` target: boot any bytecode, then a few turns of the main
+/// loop, a budget of instructions and walks in all (a bytecode may loop
+/// forever, as on the C machine: the watchdog's business).
+pub fn run(data: &[u8]) {
+    let mut input = Input::new(data);
+    let how = input.u8();
+    let turns = input.u8() % 8;
+    // The machine calls it every 256 instructions.
+    let board = Board::new(256_000, &mut input);
+    let bytecode = if how & 1 == 0 {
+        assemble(&mut input)
+    } else {
+        input.bytes(usize::MAX).to_vec()
+    };
+    let debug = std::env::var_os("LAPIN_FUZZ_DEBUG").is_some();
+    if !globals_ok(&bytecode) {
+        if debug {
+            eprintln!("malformed globals");
+        }
+        return;
+    }
+    let mut mem = memory();
+    let mut vm = Vm::new(board, &mut mem);
+    crate::stoppable(|| {
+        vm.boot(&bytecode);
+        for _ in 0..turns {
+            vm.main_loop_once();
+        }
+    });
+    if debug {
+        let console = &vm.host.console;
+        eprintln!(
+            "{}",
+            String::from_utf8_lossy(&console[..console.len().min(2000)])
+        );
+    }
+}
+
 pub fn assemble(input: &mut Input) -> Vec<u8> {
     let mut globals = Vec::new();
     for _ in 0..input.u8() % 8 {

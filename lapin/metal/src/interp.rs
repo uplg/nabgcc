@@ -359,6 +359,8 @@ impl<H: Host> Vm<'_, H> {
                         let tail = callstack <= 0 && {
                             let mut q = pc;
                             loop {
+                                #[cfg(feature = "walk")]
+                                self.host.walk();
                                 match b!(q) {
                                     RET => break true,
                                     GOTO => q = pcbase.wrapping_add(short!(q.wrapping_add(1))),
@@ -1136,6 +1138,8 @@ impl<H: Host> Vm<'_, H> {
     fn each_string(&mut self, mut f: impl FnMut(&mut Self, i32)) {
         let mut p = val(self.sget(0));
         while p != NIL {
+            #[cfg(feature = "walk")]
+            self.host.walk();
             let q = val(self.fetch(p, 0));
             if q != NIL {
                 f(self, q);

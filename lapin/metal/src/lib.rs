@@ -171,6 +171,13 @@ pub trait Host {
     /// Called every 256 instructions (the C clears the watchdog before
     /// each one; 256 of them take far less than its two seconds).
     fn watchdog(&mut self) {}
+    /// For the fuzzer only (feature `walk`): each step of a walk the
+    /// bytecode can make endless without running an instruction (a
+    /// native down a cyclic list, a call's tail test down a ring of
+    /// jumps), which the C walks until its watchdog bites; the harness
+    /// stops it there.
+    #[cfg(feature = "walk")]
+    fn walk(&self) {}
     /// Milliseconds since boot (`counter_timer`).
     fn time_ms(&mut self) -> u32;
     /// Seconds since boot (`counter_timer_s`).
