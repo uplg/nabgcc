@@ -2223,7 +2223,9 @@ impl Station {
     #[inline(never)]
     fn input_eapol(&mut self, link: &mut impl Link, body: &mut [u8], sealed: bool) {
         let f = &mut body[8..];
-        if f.len() < 99 || (f[0] != 1 && f[0] != 2) || f[1] != 3 || (f[4] != 0xFE && f[4] != 0x02) {
+        // 802.1X's versions 1 (2001), 2 (2004) and 3 (2010) alike, as
+        // wpa_supplicant takes them.
+        if f.len() < 99 || !(1..=3).contains(&f[0]) || f[1] != 3 || (f[4] != 0xFE && f[4] != 0x02) {
             return;
         }
         let declared = be16(f, 2) as usize + 4;
@@ -3324,6 +3326,22 @@ mod tests {
         let mic: [u8; 16] = msg2[81..97].try_into().unwrap();
         msg2[81..97].fill(0);
         assert_eq!(mic, hmac_md5(&s.ptk[..16], &[&msg2]));
+        assert_eq!(s.keys, KeyState::Msg3);
+    }
+
+    /// 802.1X-2010 numbers its frames version 3, and wpa_supplicant takes
+    /// any version: the station took 1 and 2 alone, and never answered
+    /// an access point that speaks 3.
+    #[test]
+    fn an_eapol_frame_of_version_3_is_answered() {
+        let mut s = running(WPA2_TKIP);
+        s.state = State::Eapol;
+        s.keys = KeyState::Msg1;
+        let mut e = raw_key(95, 0x0089, 1, 0x77);
+        e[0] = 3;
+        let mut air = Air::default();
+        input(&mut s, &mut air, &eapol_frame(&e), false);
+        assert_eq!(air.sent.len(), 1, "message 2");
         assert_eq!(s.keys, KeyState::Msg3);
     }
 
