@@ -97,14 +97,15 @@ impl<H: Host> Vm<'_, H> {
             i += 1;
         }
         while first != -1 {
-            // Blocks a forged bytecode makes up can each claim most of
-            // the memory: as many walks as there are of them.
-            #[cfg(feature = "walk")]
-            self.host.walk();
             let k = first;
             first = self.wf(k.wrapping_add(HEADER_LIST));
             if self.wf(k) & 1 != 0 {
                 let n = self.size_tab_f(k);
+                // Blocks a forged bytecode makes up can each claim most
+                // of the memory, one after the other: a step for each
+                // 64 words walked, here as above.
+                #[cfg(feature = "walk")]
+                self.host.walk(1 + n.max(0) as u32 / 64);
                 let j = k.wrapping_add(HEADER_LENGTH);
                 for i in 0..n.max(0) {
                     let at = j.wrapping_add(i);

@@ -77,10 +77,10 @@ impl Host for Board {
             std::panic::panic_any(Stop);
         }
     }
-    fn walk(&self) {
+    fn walk(&self, steps: u32) {
         // A step of a walk as an instruction: a cyclic list ends with
         // the budget, as on the rabbit with the watchdog.
-        self.walked.set(self.walked.get() + 1);
+        self.walked.set(self.walked.get() + steps as u64);
         if self.steps + self.walked.get() > self.budget {
             std::panic::panic_any(Stop);
         }

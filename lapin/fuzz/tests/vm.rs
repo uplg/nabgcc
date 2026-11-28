@@ -68,6 +68,15 @@ fn a_collection_over_made_up_blocks_ends_with_the_budget() {
     ]);
 }
 
+/// Calls of a function with 65 535 locals, each an instruction that
+/// pushes them all: 43 s for the fuzzer's build.
+#[test]
+fn calls_pushing_a_mountain_of_locals_end_with_the_budget() {
+    finishes(vec![
+        0x2c, 0x2c, 0x2c, 0x2c, 0x1c, 0x2c, 0x01, 0x32, 0x00, 0x16, 0x8a, 0x0f, 0x0f,
+    ]);
+}
+
 #[test]
 fn listswitch_down_a_cyclic_list_ends_with_the_budget() {
     finishes(cyclic(|f| {

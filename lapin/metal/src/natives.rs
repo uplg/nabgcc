@@ -322,7 +322,7 @@ impl<H: Host> Vm<'_, H> {
     fn paired(&self, mut p: i32, is_it: impl Fn(&Self, i32) -> bool) -> i32 {
         while p != NIL {
             #[cfg(feature = "walk")]
-            self.host.walk();
+            self.host.walk(1);
             let q = val(self.fetch(p, 0));
             if q != NIL && is_it(self, self.fetch(q, 0)) {
                 return self.fetch(q, 1);
