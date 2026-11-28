@@ -10,7 +10,7 @@ C firmware with a bytecode, and only with his yes.
 Each line names the test that shows it.
 
 1. **The first image is `lapin-first.bin`**, not `lapin-full.bin`.
-   `lapin/build.sh` makes both. `lapin-first.bin` (80.6 KB) is the rescue
+   `lapin/build.sh` makes both. `lapin-first.bin` (81.1 KB) is the rescue
    core as in `lapin-full.bin` (its 20 KB, trailer included), then the
    application packed to 62.7 % (`lapin/pack`, `lapin/core/src/pack.rs`:
    LZ77 with an adaptive binary coder, two probabilities a context,
@@ -21,6 +21,19 @@ Each line names the test that shows it.
    server sends it once, to a rabbit that runs r3. A lapin rabbit is
    sent `lapin-full.bin`, as before, and refuses `lapin-first.bin`
    (`rescue::the_first_image_sent_to_a_lapin_rabbit_is_refused`).
+   **The rescue core is frozen**: both images carry the one committed
+   in `lapin/rescue/core.bin`, not one built from the sources, so the
+   core Garen gets is the one every later `lapin-full.bin` carries, and
+   no ordinary update ever rewrites the first sectors. A lapin rabbit
+   refuses an ordinary image with another core
+   (`hardening::an_ordinary_image_with_another_rescue_core_is_refused`);
+   a new core goes in only from an image built `./build.sh
+   --core-update` (trailer "LAPU"), deliberately, with the risk of item
+   5 (`hardening::a_new_rescue_core_marked_for_update_is_written`).
+   **Before the first flash, freeze the core of the build that goes:**
+   `cd lapin && ./build.sh --refreeze`, commit `lapin/rescue/`, then
+   build again; `build.sh` says when the sources would build another
+   core than the frozen one.
 2. **The watchdog during r3's write.** r3's routine does not feed it
    (it sets the pause bit without the unlock). For `lapin-first.bin`,
    20 sectors where `lapin-full.bin` takes 29, the watchdog goes
@@ -28,7 +41,7 @@ Each line names the test that shows it.
    spare) and 1940 ms with the manual's slowest, 50 ms an erase and 40
    µs a word (157 ms to spare) (`first_flash::r3_writes_the_first_image_within_the_watchdog_even_at_the_slowest_flash`,
    which fails under 100 ms to spare). One sector more would cost about 97 ms at the slowest; the image
-   is 1 317 bytes short of one (`build.sh` prints that number; the application must not grow
+   is 851 bytes short of one (`build.sh` prints that number; the application must not grow
    past it unnoticed). `lapin-full.bin` takes 1973 ms typically and is
    bitten at the slowest (`first_flash::with_the_slowest_flash_r3_is_bitten_mid_write_and_the_rescue_core_takes_over`).
    r3's sysFlash checks (a length from 4 KB to 124 KB, five `ldr pc`
@@ -65,11 +78,32 @@ Each line names the test that shows it.
    `lapin-full.bin` (`first_flash::a_power_cut_during_the_first_flash`).
 6. **A power-on is told from a watchdog restart** by INTST.RSTSTATUS
    (manual table 11-2: set by the watchdog's overflow, cleared by a
-   power-on), read before the watchdog's start clears it: a power-on
-   never counts as a failed start even if the RAM kept the counting
-   words, and a watchdog restart counts even if they were lost
+   power-on), read before the watchdog's start clears it, once it has
+   been seen set: from then on a power-on never counts as a failed
+   start even if the RAM kept the counting words, and a watchdog
+   restart counts even if they were lost
    (`rescue::a_power_on_is_no_failed_start_even_if_the_ram_kept_its_words`,
    `rescue::a_watchdog_restart_counts_even_if_the_ram_lost_its_words`).
+   Until it has been seen set, a start that finds the words kept counts
+   as a watchdog restart, so a chip that never sets it still reaches
+   the rescue core after three failed starts
+   (`rescue::a_chip_that_never_sets_rststatus_still_reaches_the_rescue_core`).
+   The application prints how each start came:
+   `start: watchdog 1 ram kept 1 rststatus seen 1 failed 01`.
+
+   **"Well" means the server reached.** The application confirms
+   itself to the rescue core once the boot bytecode has started the
+   bytecode its server sent, or when the server sends a firmware or
+   the bytecode asks for a restart; a start that has not reached its
+   server after ten minutes as a station restarts unconfirmed, and
+   after three such starts the rescue core takes over
+   (`rescue::an_application_that_never_reaches_its_server_is_taken_back`).
+   Time in setup mode (the rabbit's own network) does not count
+   (`rescue::setup_mode_is_no_server_out_of_reach`). The price: a
+   server or a box down for more than half an hour sends a healthy
+   rabbit to its rescue network, which gives the application its three
+   tries again after ten minutes without a visit, and so on until the
+   server answers: never a dead rabbit, but a red one meanwhile.
 7. **The rescue core against harsher hardware than the emulator's
    default**: a root hub interrupt that stays up while a change bit is
    set (`NABEMU_RHSC_LEVEL`), a USB interrupt line slow to fall, which
@@ -95,22 +129,48 @@ Each line names the test that shows it.
 14. **The stick's radio chip.** The radio types were researched and
     named: Garen's module is an MSI MS-6877 (RT2571WF), whose FCC photos
     show an RT2528L, and r3's own driver marks the RT2528 "notre carte"
-    (`src/usb/rt2501usb.c:466`). lapin tunes the RT2528 and the RT2527
-    (their synthesiser words as Linux's rt73usb has them; r3 tunes
-    both too, the RT2527 on its RT5225 table); the emulator's stick tunes
-    only on each chip's own words, and lapin joins with both
-    (`lapin::a_stick_with_the_rt2527_radio_joins_too`, and every join
-    test on the default RT2528), refusing the others by name before
-    writing to the radio (`lapin::a_stick_with_a_radio_it_cannot_tune_is_refused`).
-    Garen runs r3 with working Wi-Fi, so its radio is one r3 tunes.
-    One difference remains: r3 also carries tables for the two radios
-    that do 5 GHz too, the RT5226 and the RT5225 (`rt2501usb.c:153`,
-    `:173`, tuned at `:610` and `:628`), which lapin refuses (no network,
-    not even the rescue one). A rabbit with one of those would work on
-    r3 and not on lapin; nothing found says a rabbit ever carried one.
+    (`src/usb/rt2501usb.c:466`). lapin tunes all four as r3 does
+    (`rt2501usb.c:134-190`, `:414-531`, `:591-655`): the RT2528 and the
+    RT5226 on one set of synthesiser words, the RT5225 and the RT2527 on
+    another, with the RPI mode bit and the smart mode bit cleared for
+    those two, and the antenna's R4 bit 5 clear for the two that also
+    do 5 GHz; the same words as Linux's rt73usb on 2.4 GHz. The
+    emulator's stick reports each type and tunes only on its own words:
+    lapin writes, for each, the words and baseband registers r3 writes
+    (`lapin::every_radio_chip_is_tuned_as_r3_tunes_it`), joins
+    (`lapin::a_stick_with_any_radio_joins`) and raises its rescue
+    network (`lapin::the_rescue_network_comes_up_on_any_radio`); a type
+    no RT2573 carries is refused by name before anything is written to
+    the radio (`lapin::a_stick_with_a_radio_it_cannot_tune_is_refused`).
     lapin prints the type at boot (`wifi <address> radio NN`).
 
 ## What only the rabbit can tell
+
+What the emulator assumes and Garen alone can confirm, with what to
+read on the console (115200 baud) or to watch:
+
+- **The stick as an access point.** The rescue network (and the setup
+  page's) rests on the RT2573 beaconing and answering as an access
+  point; r3's setup mode does the same.
+- **Its radio type**: `wifi <address> radio NN` at boot (item 14).
+- **RSTSTATUS**: set by a watchdog reset and kept across it, cleared by
+  a power-on and by the key write to INTST: the `start:` line after a
+  power-on says `watchdog 0`, after a restart `watchdog 1` (item 6).
+- **The internal RAM across a watchdog reset**: `ram kept 1` after a
+  restart; without it the rescue core never counts beyond one failed
+  start (the button still brings it).
+- **The flash**: its real erase and program times, aged sectors (each
+  sector is read back after it is written, three writes at most), what
+  it reads while FLWE is set (lapin never reads it then), and the
+  write without an erase of a sector all ones that an interrupted
+  erase left.
+- **The clock**: APB at 32 MHz once switched, so the watchdog's period
+  is 2.1 s.
+- **The stick's power across a watchdog reset** (item 20).
+- **A phone on an open 802.11b network with no internet**: some phones
+  leave such a network, or send the page's request over their mobile
+  data. Turn the phone's mobile data off before joining
+  "Nabaztag-secours-XXXX".
 
 15. **The receive descriptor's IV words** (2 and 3, read as rt73usb
     reads them; r3 never did). If the chip leaves them zero, the replay
@@ -149,6 +209,14 @@ Each line names the test that shows it.
    within a minute the rabbit is on its network and asks clapier for
    garenne. From then on clapier sends lapin `lapin-full.bin`, never
    `lapin-first.bin` again.
+
+   Once lapin runs, prove the way back, once: power off, then on with
+   the button held 20 seconds (longer than the setup's 2 and the
+   factory test's 8). The network "Nabaztag-secours-XXXX" must appear;
+   from a phone (mobile data off), join it, open http://192.168.0.1,
+   check the page, then follow "Redémarrer sans rien changer": lapin
+   starts again. Note what the console said at each start (the
+   `start:` and `wifi` lines).
 5. If instead the network "Nabaztag-secours-XXXX" appears (a write cut
    short, the packed application damaged): from a phone, join it (open,
    DHCP), open http://192.168.0.1 and send `lapin-full.bin`. The core
@@ -160,8 +228,12 @@ Each line names the test that shows it.
 
 From lapin's application, as any update: clapier sends the C
 firmware's image (r3's, as the rabbit ran it) by `flashFirmware`.
-lapin writes another firmware's image whole, unchecked, from the first
-byte: the same window as item 5, the other way (a cut in its first
-moments leaves no firmware at all). The rescue core's page takes lapin
+lapin writes the C firmware's image whole, from the first byte: the
+same window as item 5, the other way (a cut in its first moments
+leaves no firmware at all), a documented exception to "never dead".
+It knows the C's image by the eight vector words every C build opens
+on (`sys/asm/init.s`) and their literals in the flash; anything else
+that is not a whole lapin image is refused
+(`hardening::a_cut_image_from_another_build_is_refused`). The rescue core's page takes lapin
 images only: from the rescue network, the way back is lapin first,
 then the C from lapin.

@@ -110,18 +110,34 @@ Done since:
   millisecond, at 1 Mb/s one takes 0.7 ms): `crowded.rs` is a stress
   test, not a building.
 
+- **A second review of the rescue path** (modern@026385a), fixed with a
+  test each that failed before: the rescue core frozen in
+  `lapin/rescue/core.bin` (an ordinary update with another core is
+  refused; `./build.sh --core-update` makes the one image a new core
+  goes in from, `./build.sh --refreeze` freezes the sources' core); the
+  C firmware's image recognised by its own vectors, not as "anything
+  else"; all four radio chips tuned as r3 tunes them; an image the
+  rescue network checked written even if the phone goes; a silent
+  connection given up after 10 s; failed starts counted even if
+  RSTSTATUS never shows, and each start's cause printed; "well" meaning
+  the server reached, not a minute up; the flash read back after it is
+  written and never read with FLWE set; no count of the update's own
+  restart; unchanged settings not rewritten; the unpacker's gamma codes
+  bounded. Left for discussion: the install's restart allowance, the
+  open rescue network, TCP and DHCP details of the rescue core.
+
 Open:
 
 1. **cargo-mutants** only on Léonard's go; nose gates the code it adds.
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 113.0
-KB (115 692 bytes), the boot bytecode's 27.6 KB included, packed to 16
-KB, and the rescue core's 20 KB (20 316 bytes used of its 20 472, the
-first image's unpacker in them): 10.4 KB left (lapin-full.bin is 116 340
-bytes). `lapin-first.bin` is 80 603 bytes, 20 sectors and 1 317 bytes
-short of a 21st. The curve and the
+**Flash budget.** 124 KB below the settings sector. lapin takes 114.3
+KB (117 008 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
+included, packed to 16 KB, and the rescue core's 20 KB (20 400 bytes
+used of its 20 472, the first image's unpacker in them): 9.7 KB left.
+`lapin-first.bin` is 81 069 bytes, 20 sectors and 851 bytes short of a
+21st. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
@@ -175,7 +191,13 @@ pool (`lapin/core/src/rng.rs`) stirred with the volume wheel's noise,
 the arrival times, strengths and first bytes of received frames, and
 the main loop's rhythm. Unmeasured on a real rabbit.
 
-**The rescue core.** The first 20 KB of the flash (`lapin/fw/src/bin/rescue.rs`,
+**The rescue core.** Frozen: every image carries
+`lapin/rescue/core.bin` (committed, with `core.sym`), not the core the
+sources build; `build.sh` checks it and says when the sources differ,
+`./build.sh --refreeze` takes the sources' core. A rabbit takes another
+core only from an image whose trailer says "LAPU" (`./build.sh
+--core-update`, `target/lapin-core-update.bin`); an ordinary one with
+another core is refused. The first 20 KB of the flash (`lapin/fw/src/bin/rescue.rs`,
 `boot.rs`, `rescue.rs`, 18.9 KB) hold the vectors and a core that
 the application's updates never write: the firmware proper is an
 application after it, with a header (length, CRC-32, entry) the core
@@ -183,7 +205,10 @@ checks at every start; the core itself ends on a trailer (magic,
 CRC-32). An update that brings the same core (`lapin-full.bin`
 from `lapin/build.sh`, as clapier sends it) rewrites the application
 alone. When the application is missing or damaged, or has restarted
-three times without running a minute, the core raises an open network
+three times without reaching its server (it confirms itself once the
+boot bytecode starts the bytecode its server sent, and restarts
+unconfirmed after ten minutes as a station without it; time in setup
+mode does not count), the core raises an open network
 "Nabaztag-secours-XXXX" (192.168.0.1, DHCP) with a page to send it
 `lapin-full.bin` from a phone; with an application in place it gives
 it another try after ten minutes without a request, or at once from
@@ -194,14 +219,17 @@ Léonard chose this over a download from clapier: no server change.
 the rabbit always comes back. An image with a new core is written
 whole only when both its parts check (a power cut in its first 20 KB
 still kills the rabbit: there is one core); one that starts as lapin
-but is damaged or cut is refused. The C firmware's images are still
-written whole, unchecked, with the old risk (Léonard to decide whether
+but is damaged or cut is refused. The C firmware's images (known by the
+eight vector words every C build opens on) are still written whole,
+with the old risk (Léonard to decide whether
 to keep that way back). The first image (`lapin-first.bin`, below) is
 for r3 only: lapin refuses it. The core tells a power-on from a
 watchdog restart by INTST.RSTSTATUS (manual table 11-2), read before
-its watchdog's start clears it: a power-on counts no failed start even
-if the RAM kept the counting words, a watchdog restart counts even if
-they were lost (a "start afresh" is now a word of its own, not a
+its watchdog's start clears it, and trusted once it has been seen set
+(until then a start that finds the counting words kept counts, so a
+chip that never sets it still reaches the rescue core): a power-on
+counts no failed start even if the RAM kept the counting words, a
+watchdog restart counts even if they were lost (a "start afresh" is now a word of its own, not a
 cleared one).
 
 **The review.** Three independent reviews (station and crypto, the
@@ -402,7 +430,9 @@ wrong:
   key valid and beacons a half-written frame). BBP R94 is put back on
   the next channel (the C leaves it raised). Beacons and their slots
   are cleared at start, as Linux's rt73usb does (the C never cleared
-  them: the rescue network kept beaconing after a restart). Radio types
+  them: the rescue network kept beaconing after a restart). All four
+radio types are tuned as the C tunes them (`lapin::every_radio_chip_is_tuned_as_r3_tunes_it`).
+Before, radio types
   other than RT2528 and RT2527 are refused by name. (This used to say
   the C has no table for the others: it has, `rt2501usb.c:153` and
   `:173`, the RT5226's and the RT5225's, which the RT2527 shares; a
@@ -478,7 +508,7 @@ the flash unfed by its own routine: `lapin-full.bin` takes 1951 ms of
 the watchdog's 2097 with the flash's typical timings, and with the
 manual's slowest (50 ms an erase, 40 µs a word) it is bitten after
 21577 of 28558 operations. So the first image, which the server sends
-an r3 rabbit once, is `lapin-first.bin` (80.6 KB, from `lapin/build.sh`
+an r3 rabbit once, is `lapin-first.bin` (81.1 KB, from `lapin/build.sh`
 through `lapin/pack`): the same rescue core, then the application
 packed to 62.7 % (`lapin/core/src/pack.rs`: LZ77 and an adaptive binary
 coder, rANS with two 16-bit probabilities a context, a fast and a slow
@@ -490,7 +520,7 @@ apart, which the packer finds side by side; xz's best with the same
 dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
 unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
 1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 1 317 bytes short of one, and `build.sh` prints that number. At its first start the rescue
+more costs about 97 ms; the image is 851 bytes short of one, and `build.sh` prints that number. At its first start the rescue
 core finds no application but the packed one, unpacks it into the
 external RAM behind a copy of itself (3.3 s; its probabilities live in
 the external RAM too, the rescue core's stack has no room for them), checks its CRC and
@@ -524,9 +554,9 @@ time waiting on the SRAM and the USB controller. The rabbit's Wi-Fi module is an
 Taiwan" (the one in Léonard's rabbit) and "Ver:A, made in China". The
 FCC photos of an MS-6877 without its shield show an RT2528L radio. No
 type has been read from a rabbit's own stick yet: the Rust driver
-tunes the two 2.4 GHz chips (RT2528, RT2527, words as in Linux's
+tunes all four types as r3 does (it used to tune the two 2.4 GHz chips, RT2528, RT2527, words as in Linux's
 rt73usb), prints the type at boot (`wifi <address> radio NN`) and
-refuses the two 5 GHz ones. The watchdog can be paused (WDHLT in
+refuse the two 5 GHz ones). The watchdog can be paused (WDHLT in
 TBGCON, after the 5AH unlock); the C code sets the bit without the
 unlock, which the chip ignores, so its flash routines run under the
 watchdog. A full image takes 1.76 s by the modelled timings, against
