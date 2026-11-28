@@ -86,6 +86,46 @@ fn a_collection_down_a_ring_of_blocks_ends_with_the_budget() {
     ]);
 }
 
+/// A bytecode loading another whose globals claim up to 4 GB: the
+/// loader reads a billion zero globals past the memory, 181 s for the
+/// fuzzer's build.
+#[test]
+fn a_load_of_made_up_globals_ends_with_the_budget() {
+    finishes(vec![
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xa2, 0x05, 0x10, 0x00, 0x7f, 0x0c, 0x00, 0x40, 0x96, 0x96,
+        0x96, 0x96, 0x96, 0x96, 0x96, 0x96, 0x03, 0x83, 0xa2,
+    ]);
+}
+
+/// tabnew of a size the bytecode made up, filled a word at a time: 10 s
+/// for the fuzzer's build.
+#[test]
+fn a_table_of_made_up_size_ends_with_the_budget() {
+    finishes(vec![
+        0x00, 0x00, 0xfc, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x20, 0x03, 0x00, 0x23, 0x36,
+        0x36, 0xff,
+    ]);
+}
+
+/// callr with a count the bytecode made up: the arguments shifted up
+/// the stack one word at a time, 1.6 s for the fuzzer's build.
+#[test]
+fn a_call_of_made_up_arguments_ends_with_the_budget() {
+    finishes(vec![
+        0x00, 0x01, 0x00, 0x00, 0x08, 0xf7, 0x00, 0x94, 0x00, 0x22, 0x94, 0x19,
+    ]);
+}
+
+/// A collection with the stack pointer sent far off: the marking walks
+/// up to a billion words of stack, 4 s for the fuzzer's build.
+#[test]
+fn a_collection_of_a_made_up_stack_ends_with_the_budget() {
+    finishes(vec![
+        0x2a, 0x0e, 0x00, 0xfc, 0x01, 0x0a, 0xce, 0x3a, 0x43, 0xbc, 0x28, 0x43, 0xf3, 0x2b, 0x41,
+        0x40, 0x43, 0xf9, 0x2b, 0x23, 0xa7, 0x35, 0x43,
+    ]);
+}
+
 #[test]
 fn listswitch_down_a_cyclic_list_ends_with_the_budget() {
     finishes(cyclic(|f| {

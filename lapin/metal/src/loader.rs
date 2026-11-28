@@ -62,6 +62,10 @@ impl<H: Host> Vm<'_, H> {
         let mut src = 4;
         self.global_start = self.stack - 1;
         while (src as u32) < n as u32 {
+            // A size of globals up to 4 GB, made up by a bytecode that
+            // loads another: a billion zeros read past the memory.
+            #[cfg(feature = "walk")]
+            self.host.walk(1);
             src = self.load_rec(src);
         }
         let n = self.int32(src);

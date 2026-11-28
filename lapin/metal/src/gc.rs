@@ -87,6 +87,10 @@ impl<H: Host> Vm<'_, H> {
     fn gc_mark(&mut self, relocate: bool) {
         let mut first = -1;
         let mut i = self.stack;
+        // A stack pointer the bytecode sent far off: up to a billion
+        // words walked, reading zero.
+        #[cfg(feature = "walk")]
+        self.host.walk(i.min(0).unsigned_abs() / 64);
         while i < 0 {
             let k = self.wf((VMEM_LENGTH as i32).wrapping_add(i));
             if relocate && k & 1 != 0 && k != NIL {

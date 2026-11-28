@@ -332,6 +332,10 @@ impl<H: Host> Vm<'_, H> {
                             sp = sp.wrapping_add(n);
                         } else {
                             let mut i = n;
+                            // A count the bytecode made up: up to a
+                            // billion words moved up the stack.
+                            #[cfg(feature = "walk")]
+                            self.host.walk(i.max(0) as u32 / 64);
                             while i > 0 {
                                 put!(i, get!(i - 1));
                                 i -= 1;
@@ -558,6 +562,9 @@ impl<H: Host> Vm<'_, H> {
                     let v = val(v);
                     let p = self.alloc_tab(v);
                     let v0 = self.sget(0);
+                    // A size up to a billion words, the bytecode's own.
+                    #[cfg(feature = "walk")]
+                    self.host.walk(v.max(0) as u32 / 64);
                     for i in 0..v {
                         self.store(p, i, v0);
                     }

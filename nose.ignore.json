@@ -56,7 +56,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "a899b6cb76641a96",
+      "family_id": "97adffe1b801e67a",
       "reason": "The two callers of the shared size computation (the C's loaderSizeBC), one reading a slice, one the machine's memory.",
       "owner": "lapin"
     },

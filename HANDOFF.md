@@ -245,7 +245,9 @@ only hangs the C one has too on hostile bytecode. The `vm` target's
 board counts the steps of the walks a bytecode can make endless, or
 nearly, without an instruction (a native down a cyclic list, a call's
 tail test down a ring of jumps, the collector through made-up blocks
-or a ring of them, a call pushing 65 535 locals) against its budget,
+or a ring of them or a stack pointer sent far off, a call pushing
+65 535 locals or shifting a made-up count of arguments, a table of
+made-up size, a loaded bytecode's made-up globals) against its budget,
 through `Host::walk`, which only the fuzzer's build has (feature
 `walk`); they used to hang it. A
 two-hour `vm_diff` run found the C machine of `lapin/cref` calling the
