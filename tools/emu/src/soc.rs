@@ -438,6 +438,11 @@ pub struct Soc<D = Box<dyn UsbDevice>> {
     pub usb_ram: Vec<u8>,
     pub ohci: Ohci<D>,
     next_frame: u64,
+    /// The board cycle of the next timed thing `tick` looks at (the
+    /// system timer's overflow, the millisecond frame, the watchdog's
+    /// bite): before it, an instruction only adds its cycles. 0: to be
+    /// worked out again, after anything that moves one of them.
+    due: u64,
     pub cycles: u64,
     regs: BTreeMap<u32, u32>,
     /// Interrupt request lines, one bit per source (0..64).
@@ -545,6 +550,7 @@ impl Soc {
             usb_ram: vec![0; ohci::RAM_SIZE],
             ohci: Ohci::new(),
             next_frame: FRAME_CYCLES,
+            due: 0,
             cycles: 0,
             regs: BTreeMap::new(),
             irq_lines: 0,
@@ -604,6 +610,7 @@ impl Soc {
     }
 
     pub fn reset(&mut self) {
+        self.due = 0;
         self.watchdog_fed_at = self.cycles;
         self.regs.clear();
         self.irq_lines = 0;
@@ -645,13 +652,7 @@ impl Soc {
     /// timer overflow, a millisecond frame (USB, the board's inputs), the
     /// watchdog, a character leaving the serial port, the flash done.
     pub(crate) fn next_event(&self) -> u64 {
-        let mut next = self.next_frame;
-        if self.timer.enabled {
-            next = next.min(self.timer.next);
-        }
-        if let Some(at) = self.wdt.overflow_at() {
-            next = next.min(at);
-        }
+        let mut next = self.next_timed();
         if let Some(at) = self.uart.shifting_until {
             next = next.min(at);
         }
@@ -671,6 +672,7 @@ impl Soc {
     /// that changes nothing would; `fed`: the loop feeds the watchdog,
     /// fed again at the end as it would have been.
     pub(crate) fn skip(&mut self, cycles: u64, fed: bool) {
+        self.due = 0;
         self.cycles += cycles;
         self.flash_rules.clocks += cycles;
         if fed && self.wdt.running {
@@ -693,6 +695,9 @@ impl Soc {
             let scaled = spent * CLOCK_HZ + self.cpu_cycle_rest;
             self.cycles += scaled / self.cpu_hz;
             self.cpu_cycle_rest = scaled % self.cpu_hz;
+        }
+        if self.cycles < self.due {
+            return;
         }
         if self.timer.enabled && self.cycles >= self.timer.next {
             self.timer.overflow = true;
@@ -726,6 +731,20 @@ impl Soc {
                 self.set_line(INT_WDT, true);
             }
         }
+        self.due = self.next_timed();
+    }
+
+    /// The first of the timer's overflow, the next frame and the
+    /// watchdog's bite.
+    fn next_timed(&self) -> u64 {
+        let mut next = self.next_frame;
+        if self.timer.enabled {
+            next = next.min(self.timer.next);
+        }
+        if let Some(at) = self.wdt.overflow_at() {
+            next = next.min(at);
+        }
+        next
     }
 
     pub fn set_line(&mut self, source: u32, level: bool) {
@@ -792,6 +811,7 @@ impl Soc {
     /// Follow a change of the clock registers: the processor, and the
     /// system timer and watchdog on APB_CLK, run at what they now say.
     fn check_clock(&mut self) {
+        self.due = 0;
         let clkcnt = self.reg(CLKCNT);
         let hz = match (clkcnt >> 8) & 3 {
             0 => self.cpu_clock_hz(),
@@ -1156,6 +1176,8 @@ impl Soc {
 
     /// `mask` tells which bits of the word the access really wrote.
     fn mmio_write(&mut self, addr: u32, val: u32, mask: u32) {
+        // The timer and the watchdog are set through their registers.
+        self.due = 0;
         if addr == WDTCON && self.wdt.running {
             self.feeds += 1;
         } else {
@@ -1562,6 +1584,7 @@ impl<D> Soc<D> {
             usb_ram: self.usb_ram.clone(),
             ohci: self.ohci.with_device(device),
             next_frame: self.next_frame,
+            due: self.due,
             cycles: self.cycles,
             regs: self.regs.clone(),
             irq_lines: self.irq_lines,
