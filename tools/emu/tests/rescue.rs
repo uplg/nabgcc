@@ -238,15 +238,22 @@ fn the_rescue_core_refuses_what_is_not_a_rabbit_image() {
 
 /// Power cut at every point of an update, a step at a time: whatever
 /// was written, the rabbit comes back, on an application or on its
-/// rescue network, and never stays dark. Each cut goes on from one
-/// update, uncut, from the last look for the restart before the cut.
+/// rescue network, and never stays dark. The update brings another
+/// application (the self-test's): lapin leaves the sectors that already
+/// hold the right bytes alone, so an update to the same image would
+/// write nothing and no cut would ever come. Every cut must happen. Each
+/// cut goes on from one update, uncut, from the last look for the
+/// restart before the cut.
 #[test]
 fn a_power_cut_anywhere_in_an_update_leaves_a_rabbit_that_comes_back() {
     let Some(image) = lapin() else { return };
-    // One erase per sector, one program per word: about 25 000 steps.
-    let steps = (image.len() - RESCUE).div_ceil(4096) + (image.len() - RESCUE) / 4;
-    let cuts: Vec<u64> = (0..=16).map(|i| (steps * i / 16).max(1) as u64).collect();
-    let update = metal::flash_firmware(&image);
+    let Some(other) = lapin_target("selftest-full.bin") else {
+        return;
+    };
+    // One erase per sector, one program per word.
+    let steps = (other.len() - RESCUE).div_ceil(4096) + (other.len() - RESCUE) / 4;
+    let cuts: Vec<u64> = (1..16).map(|i| (steps * i / 16).max(1) as u64).collect();
+    let update = metal::flash_firmware(&other);
     // The looks of `until(&mut m, 60_000, "the power cut", restarted)`.
     let looks = |m: &mut Machine| look(m, 60_000, 20, "the power cut", restarted);
     let done = |m: &Machine, at| m.soc.flash_programs + m.soc.flash_erases >= at;
@@ -260,10 +267,15 @@ fn a_power_cut_anywhere_in_an_update_leaves_a_rabbit_that_comes_back() {
             let mut m = from.resume_serving(first_then_4242(&update));
             m.soc.cut_power_after_flash_ops = Some(at);
             until_by(&mut m, 60_000, 20, "the power cut", restarted);
+            assert_eq!(
+                m.events,
+                [Event::Reset(ResetCause::PowerLoss)],
+                "the cut after {at} of {steps} steps"
+            );
             let said = m.console().len();
             until(&mut m, 20_000, "the rabbit coming back", |m| {
                 let after = &m.console()[said..];
-                after.contains("secours: network up") || after.contains("lapin 0.1")
+                after.contains("secours: network up") || after.contains("selftest")
             });
             let rescued = m.console()[said..].contains("secours");
             let how = if rescued {
