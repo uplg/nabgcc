@@ -2,13 +2,15 @@
 //! where the snapshot was taken (`Machine::snapshot`): the same bytes on
 //! its serial port, the same frames on the air, the same flash, the
 //! same restarts, requests and datagrams; and a copy shares nothing,
-//! with the original nor with another copy.
+//! with the original nor with another copy. On the firmware under test
+//! (`nabemu::testing`): r3, and lapin in the run on lapin.
 
 mod common;
 
-use common::{in_parallel, on_network, open};
+use common::{authorized, in_parallel, on_network, open, until};
 use nabemu::lan::{Request, Response};
-use nabemu::{Machine, metal};
+use nabemu::soc::ResetCause;
+use nabemu::{Event, Machine, metal};
 
 /// What a run did, to compare two of them.
 #[derive(Debug, PartialEq)]
@@ -62,31 +64,33 @@ fn assert_same(a: &Seen, b: &Seen) {
     assert!(a == b, "the machines differ");
 }
 
-/// r3 served a program that prints 4242, from its server's handler.
+/// The rabbit served a program that prints 4242, from its server's
+/// handler.
 fn server() -> impl FnMut(&Request) -> Response {
     let body = metal::boot_response(&metal::print_number(4242));
     move |_| Response::ok(body.clone())
 }
 
 fn served() -> Machine {
-    let mut m = on_network(&common::r3(), open());
+    let mut m = on_network(&nabemu::testing::image(), open());
     common::serve(&mut m, metal::boot_response(&metal::print_number(4242)));
     m
 }
 
-/// Snapshots taken booting, joining, and while the server's answer is
-/// on its way (the host's TCP connection open, the stick mid-transfer);
+/// Snapshots taken booting, once the access point lets the rabbit in,
+/// and while the server's answer is on its way (the host's TCP
+/// connection open, the stick mid-transfer);
 /// the original and two copies of each, on threads of their own, run
 /// to 25 s: all the same. The copies are machines of their own: their
 /// radio is not the original's.
 #[test]
 fn a_copy_goes_on_as_the_original_does() {
     let mut m = served();
-    let mut snapshots = Vec::new();
-    for at in [800, 4000] {
-        m.run_until_ms(at);
-        snapshots.push(m.snapshot());
-    }
+    m.run_until_ms(800);
+    let mut snapshots = vec![m.snapshot()];
+    until(&mut m, 20_000, "let in", authorized);
+    assert!(m.lan.as_ref().unwrap().requests.is_empty());
+    snapshots.push(m.snapshot());
     while m.lan.as_ref().unwrap().requests.is_empty() {
         m.run_until_ms(m.soc.millis() + 1);
     }
@@ -113,16 +117,24 @@ fn a_copy_goes_on_as_the_original_does() {
 
 /// An update cut by a power loss after so many flash operations, from
 /// power-on and from a snapshot taken before the first: the same
-/// flash, the same restart, the same rabbit after it (r3 written over
-/// with itself: the same image, every word programmed again).
+/// flash, the same restart, the same rabbit after it. r3 is written
+/// over with itself (the same image, every word programmed again);
+/// lapin, which leaves alone what it already holds, with its self-test.
 #[test]
 fn a_power_cut_from_a_snapshot_is_the_same_cut() {
-    let r3 = common::r3();
-    let image = nabemu::elf::decode_sim(&r3).expect("r3's image");
+    let file = nabemu::testing::image();
+    let image = if nabemu::testing::is_lapin() {
+        let Some(other) = common::lapin_target("selftest-full.bin") else {
+            return;
+        };
+        other
+    } else {
+        nabemu::elf::decode_sim(&file).expect("r3's image")
+    };
     let update = metal::flash_firmware(&image);
     let first = metal::boot_response(&update);
     let rabbit = || {
-        let mut m = on_network(&r3, open());
+        let mut m = on_network(&file, open());
         common::serve_first(&mut m, &update);
         m
     };
@@ -139,8 +151,8 @@ fn a_power_cut_from_a_snapshot_is_the_same_cut() {
         }
     };
     let run = |m: &mut Machine| {
-        m.soc.cut_power_after_flash_ops = Some(3000);
-        while m.events.is_empty() {
+        m.soc.cut_power_after_flash_ops = Some(1000);
+        while !m.events.contains(&Event::Reset(ResetCause::PowerLoss)) {
             assert!(m.soc.millis() < 90_000, "never cut");
             m.run_until_ms(m.soc.millis() + 50);
         }
@@ -157,11 +169,6 @@ fn a_power_cut_from_a_snapshot_is_the_same_cut() {
     let snapshot = m.snapshot();
     let from_power_on = run(&mut rabbit());
     let from_snapshot = run(&mut snapshot.resume_serving(server()));
-    assert!(
-        from_power_on.events.contains("PowerLoss"),
-        "{}",
-        from_power_on.events
-    );
     assert_same(&from_power_on, &from_snapshot);
 }
 
