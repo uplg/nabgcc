@@ -402,6 +402,18 @@ mod rescue_network {
         f
     }
 
+    /// A rabbit on its application, the button held 20 seconds from
+    /// the start: the rescue core asked for, the restart done.
+    fn asked_for_the_rescue_core(image: &[u8]) -> Machine {
+        let mut m = on_open_network(image);
+        m.soc.board.button = true;
+        until(&mut m, 40_000, "the rescue core asked for", |m| {
+            m.console().contains("secours: asked for")
+        });
+        m.soc.board.button = false;
+        m
+    }
+
     /// A phone gone in the middle of an answer (the page's, never
     /// acknowledged) does not keep the rabbit in its rescue core either:
     /// the connection is given up after ten seconds of silence, and ten
@@ -410,12 +422,7 @@ mod rescue_network {
     #[test]
     fn a_phone_gone_in_the_middle_of_an_answer_does_not_keep_it() {
         let Some(image) = lapin() else { return };
-        let mut m = on_open_network(&image);
-        m.soc.board.button = true;
-        until(&mut m, 40_000, "the rescue core asked for", |m| {
-            m.console().contains("secours: asked for")
-        });
-        m.soc.board.button = false;
+        let mut m = asked_for_the_rescue_core(&image);
         rescue_network_up(&mut m);
         phone_on_the_rescue_network(&mut m);
         m.visitor.as_mut().unwrap().get("/");
@@ -433,12 +440,7 @@ mod rescue_network {
     #[test]
     fn the_button_asks_for_the_rescue_core_and_a_vanished_phone_does_not_keep_it() {
         let Some(image) = lapin() else { return };
-        let mut m = on_open_network(&image);
-        m.soc.board.button = true;
-        until(&mut m, 40_000, "the rescue core asked for", |m| {
-            m.console().contains("secours: asked for")
-        });
-        m.soc.board.button = false;
+        let mut m = asked_for_the_rescue_core(&image);
         assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
         rescue_network_up(&mut m);
         phone_on_the_rescue_network(&mut m);

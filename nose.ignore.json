@@ -26,7 +26,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "05b9caa0a12d4a8a",
+      "family_id": "82312d7dd8154156",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },

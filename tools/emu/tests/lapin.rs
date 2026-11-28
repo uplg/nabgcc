@@ -70,6 +70,20 @@ fn a_missing_wifi_stick_is_reported() {
 /// numbers them: RT5226, RT2528, RT5225, RT2527.
 const RADIOS: std::ops::RangeInclusive<u8> = 1..=4;
 
+/// A board flashed with `image` whose stick carries the radio `chip`.
+fn with_radio(image: &[u8], chip: u8) -> Machine {
+    let m = machine(image);
+    m.radio.borrow_mut().rf_chip = chip;
+    m
+}
+
+/// `each` on a board flashed with `image`, for each radio chip.
+fn on_each_radio(image: &[u8], mut each: impl FnMut(u8, Machine)) {
+    for chip in RADIOS {
+        each(chip, with_radio(image, chip));
+    }
+}
+
 /// A stick that names a radio chip no RT2573 carries is refused, by
 /// name, before anything is written to its radio.
 #[test]
@@ -93,8 +107,7 @@ fn a_stick_with_a_radio_it_cannot_tune_is_refused() {
 /// rounds of four), the antenna and smart mode baseband registers
 /// written until then, and PHY_CSR1's RPI bit.
 fn first_tuning(image: &[u8], chip: u8) -> (Vec<u32>, Vec<(u8, u8)>, bool) {
-    let mut m = machine(image);
-    m.radio.borrow_mut().rf_chip = chip;
+    let mut m = with_radio(image, chip);
     until_every(&mut m, 1, 6000, "the first tuning", |m| {
         m.radio.borrow().rf_writes.len() >= 12
     });
@@ -137,9 +150,7 @@ fn a_stick_with_any_radio_joins() {
     use nabemu::config::{Config, Wifi};
 
     let Some(image) = lapin() else { return };
-    for chip in RADIOS {
-        let mut m = machine(&image);
-        m.radio.borrow_mut().rf_chip = chip;
+    on_each_radio(&image, |chip, mut m| {
         Config::new("Garenne", Wifi::Open).install(&mut m.soc.flash);
         m.air.push(AccessPoint::new(
             "Garenne",
@@ -157,7 +168,7 @@ fn a_stick_with_any_radio_joins() {
             "radio {chip}: {:?}",
             m.air[0].events
         );
-    }
+    });
 }
 
 /// And the rescue core raises its network on every radio chip: its
@@ -165,9 +176,7 @@ fn a_stick_with_any_radio_joins() {
 #[test]
 fn the_rescue_network_comes_up_on_any_radio() {
     let Some(image) = lapin() else { return };
-    for chip in RADIOS {
-        let mut m = machine(&image);
-        m.radio.borrow_mut().rf_chip = chip;
+    on_each_radio(&image, |chip, mut m| {
         m.soc.flash[common::APPLICATION_HEAD].fill(0xFF);
         common::rescue_network_up(&mut m);
         wait(&mut m, 500);
@@ -177,7 +186,7 @@ fn the_rescue_network_comes_up_on_any_radio() {
             radio.tx.iter().any(|t| t.data.first() == Some(&0x80)),
             "radio {chip}: no beacon"
         );
-    }
+    });
 }
 
 /// The bench replays the WPA3 test vector of the standard and prints a
