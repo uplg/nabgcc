@@ -110,7 +110,10 @@ pub type Probs = [u32; CONTEXTS];
 impl Decoder<'_> {
     fn bit(&mut self, ctx: usize) -> usize {
         while self.state < LOW {
-            let byte = *self.input.get(self.at).unwrap_or(&0);
+            // Past the end, ones: a stream of zeros (or none) would
+            // leave the state 0, and this loop turning for ever. A
+            // stream the packer made never reads past its end.
+            let byte = *self.input.get(self.at).unwrap_or(&0xFF);
             self.at += 1;
             self.state = self.state << 8 | byte as u32;
         }
@@ -128,21 +131,25 @@ impl Decoder<'_> {
         one as usize
     }
 
-    fn gamma(&mut self, mut ctx: usize) -> usize {
-        let (mut value, mut shift) = (0, 0);
-        while self.bit(ctx) != 0 {
-            value |= self.bit(ctx + 1) << shift;
-            shift += 1;
-            ctx += 2;
+    /// A gamma code from `ctx` on; 0 (never a code) when it would run
+    /// past its [`GAMMA_BITS`] pairs of contexts, into the next code's
+    /// or past the last.
+    fn gamma(&mut self, ctx: usize) -> usize {
+        let mut value = 0;
+        for shift in 0..GAMMA_BITS {
+            if self.bit(ctx + 2 * shift) == 0 {
+                return value | 1 << shift;
+            }
+            value |= self.bit(ctx + 2 * shift + 1) << shift;
         }
-        value | 1 << shift
+        0
     }
 }
 
 /// Unpack `packed` into `buf` from `start` to its end; what is before
 /// `start` is the history copies may reach into. `tick` is called at
 /// every item (the watchdog). False if the stream reaches outside the
-/// buffer. `probs` is the room for the coder's probabilities, 4.5 KB:
+/// buffer, or a code runs too long. `probs` is the room for the coder's probabilities, 4.5 KB:
 /// the caller's (the rescue core's is in the external RAM, its stack
 /// has not that much to spare).
 pub fn unpack(
@@ -169,11 +176,12 @@ pub fn unpack(
                 distance = d.gamma(DISTANCE);
                 lengths = LENGTH;
             }
-            let len = d.gamma(lengths) + 1;
-            if distance == 0 || distance > n || len > buf.len() - n {
+            // The length less one: 0 is a code cut off.
+            let len = d.gamma(lengths);
+            if distance == 0 || len == 0 || distance > n || len >= buf.len() - n {
                 return false;
             }
-            for _ in 0..len {
+            for _ in 0..=len {
                 buf[n] = buf[n - distance];
                 n += 1;
             }
@@ -603,6 +611,46 @@ mod packer {
             seen = Some(model.seen);
         }
         best.unwrap()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A copy whose distance's or length's gamma code goes on past
+        /// its contexts: refused. A length's read the probabilities past
+        /// their end (a panic, which the rescue core takes as a
+        /// restart); 32 continuation bits made a length wrap to 0.
+        #[test]
+        fn a_gamma_code_too_long_is_refused() {
+            let room = CONTEXTS + 2 * 32;
+            for (ctx, repeat) in [(REPEAT_LENGTH, true), (DISTANCE, false)] {
+                let mut m = Model {
+                    probs: vec![EVEN; room],
+                    bits: Vec::new(),
+                    seen: vec![[0; 2]; room],
+                };
+                // At position 1: a copy, then a repeat or a new distance.
+                m.bit(IS_COPY + 1, true);
+                m.bit(REPEAT, repeat);
+                for shift in 0..32 {
+                    m.bit(ctx + 2 * shift, true);
+                    m.bit(ctx + 2 * shift + 1, shift == 0);
+                }
+                let stream = m.finish();
+                let mut buf = [0u8; 64];
+                assert!(!unpack(&stream, &mut buf, 1, &mut [0; CONTEXTS], || {}));
+            }
+        }
+
+        /// No stream at all, or one of zeros: an end, not a loop for ever.
+        #[test]
+        fn an_empty_stream_ends() {
+            for stream in [&[][..], &[0; 16]] {
+                let mut buf = [0u8; 64];
+                let _ = unpack(stream, &mut buf, 0, &mut [0; CONTEXTS], || {});
+            }
+        }
     }
 }
 
