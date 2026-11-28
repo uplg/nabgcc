@@ -261,16 +261,6 @@ fn frames_that_come_while_the_bytecode_is_busy_are_kept() {
     assert!(delivered >= 40, "{delivered} delivered");
 }
 
-/// Where lapin keeps the static whose name ends so, from its ELF.
-fn lapin_static(suffix: &str) -> Option<u32> {
-    let elf = common::lapin_target("thumbv4t-none-eabi/release/lapin")?;
-    let elf = nabemu::elf::Elf::parse(&elf)?;
-    elf.symbols
-        .iter()
-        .find(|(_, name)| name.ends_with(suffix))
-        .map(|(addr, _)| *addr)
-}
-
 /// `time` counts seconds apart from the milliseconds, as the C
 /// firmware's `counter_timer_s` did: a 32-bit count of seconds, where
 /// the milliseconds wrap after 49.7 days. lapin divided the
@@ -281,7 +271,7 @@ fn time_goes_on_across_the_wrap_of_the_milliseconds() {
     if !nabemu::testing::is_lapin() {
         return;
     }
-    let Some(millis) = lapin_static("5timer6MILLIS") else {
+    let Some(millis) = common::lapin_static("5timer6MILLIS") else {
         return;
     };
     let mut body = vec![TIME, IECHOLN, DROP];

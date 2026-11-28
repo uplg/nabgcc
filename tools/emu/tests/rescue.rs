@@ -170,20 +170,27 @@ fn two_failed_starts(m: &mut Machine) {
 /// such starts (two counted before here) the rescue core takes over,
 /// from where a phone can put another one in. A minute's uptime
 /// confirmed it, and a new application whose network did not work
-/// stayed for good, out of the server's reach.
+/// stayed for good, out of the server's reach. The ten minutes go by on
+/// the rabbit's clock, moved on to twenty seconds before them.
 #[test]
 fn an_application_that_never_reaches_its_server_is_taken_back() {
     let Some(image) = lapin() else { return };
     let mut m = on_network(&image, open());
     two_failed_starts(&mut m);
-    until(&mut m, 11 * 60_000, "the rescue core taking over", |m| {
+    until(&mut m, 60_000, "on the network", |m| {
+        m.console().contains("-------------dhcp")
+    });
+    let now = m.soc.millis() as u32;
+    common::lapin_clock_forward(&mut m, 10 * 60_000 - 20_000 - now).expect("lapin's clock");
+    // Not before its ten minutes.
+    wait(&mut m, 15_000);
+    assert_eq!(m.events, [], "{}", m.console());
+    until(&mut m, 30_000, "the rescue core taking over", |m| {
         m.console()
             .contains("secours: the application keeps restarting")
     });
     assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
     assert!(m.console().contains("lapin: no server"));
-    // Not before its ten minutes.
-    assert!(m.soc.millis() > 10 * 60_000, "{} ms", m.soc.millis());
 }
 
 /// Its server reached, the application is confirmed at once: the
@@ -200,13 +207,22 @@ fn an_application_that_reaches_its_server_is_confirmed() {
 
 /// A rabbit in setup mode (its own network, for the setup page) waits
 /// there as long as it takes: no restart past the ten minutes a
-/// station gets to reach its server.
+/// station gets to reach its server. Its clock is run a hundred times
+/// faster than the board's (ten seconds every tenth of one), for fifty
+/// minutes on it: by steps, as time goes, since the setup bytecode
+/// makes the stick a station now and then (one jump falling in such a
+/// moment would be ten minutes as a station).
 #[test]
 fn setup_mode_is_no_server_out_of_reach() {
     let Some(image) = lapin() else { return };
     let mut m = common::in_setup_mode(&image);
+    // Its network up: the phone has an address from it.
+    common::phone_gets_an_address(&mut m);
     m.visitor = None;
-    wait(&mut m, 10 * 60_000 + 30_000);
+    for _ in 0..300 {
+        common::lapin_clock_forward(&mut m, 10_000).expect("lapin's clock");
+        wait(&mut m, 100);
+    }
     assert_eq!(m.events, [], "{}", m.console());
 }
 

@@ -75,6 +75,27 @@ pub fn lapin_target(file: &str) -> Option<Vec<u8>> {
     found
 }
 
+/// The address of the lapin application's static whose mangled name
+/// ends with `suffix`, from its ELF.
+pub fn lapin_static(suffix: &str) -> Option<u32> {
+    let elf = lapin_target("thumbv4t-none-eabi/release/lapin")?;
+    let elf = nabemu::elf::Elf::parse(&elf)?;
+    elf.symbols
+        .iter()
+        .find(|(_, name)| name.ends_with(suffix))
+        .map(|(addr, _)| *addr)
+}
+
+/// Move the lapin application's clock (`timer::MILLIS`, in the internal
+/// RAM) `ms` on at once, as if that long had gone by unnoticed: for the
+/// tests of what happens after minutes, without emulating them.
+pub fn lapin_clock_forward(m: &mut nabemu::Machine, ms: u32) -> Option<()> {
+    let at = (lapin_static("5timer6MILLIS")? - 0x1000_0000) as usize;
+    let word: &mut [u8; 4] = (&mut m.soc.iram[at..at + 4]).try_into().ok()?;
+    *word = u32::from_le_bytes(*word).wrapping_add(ms).to_le_bytes();
+    Some(())
+}
+
 /// lapin's whole image: the rescue core, then the application.
 pub fn lapin() -> Option<Vec<u8>> {
     lapin_target("lapin-full.bin")
