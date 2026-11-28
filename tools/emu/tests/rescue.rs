@@ -202,6 +202,47 @@ fn a_watchdog_restart_counts_even_if_the_ram_lost_its_words() {
     taken_over(&mut m, 0, 3);
 }
 
+/// A chip whose watchdog never sets RSTSTATUS (the manual says it
+/// does; no rabbit has shown it yet): the failed starts are counted in
+/// the RAM all the same, and the rescue core takes over after three.
+/// Every start read as a power-on, and an application that kept
+/// restarting kept the rabbit in that loop for good. The console says
+/// how each start came.
+#[test]
+fn a_chip_that_never_sets_rststatus_still_reaches_the_rescue_core() {
+    let Some(image) = lapin() else { return };
+    let mut m = restarting(&image);
+    m.soc.rststatus_never_set = true;
+    taken_over(&mut m, 0, 3);
+    let console = m.console();
+    assert!(
+        console.contains("start: watchdog 0 ram kept 0 rststatus seen 0 failed 00\n"),
+        "{console}"
+    );
+    assert!(
+        console.contains("start: watchdog 0 ram kept 1 rststatus seen 0 failed 02\n"),
+        "{console}"
+    );
+}
+
+/// On a chip that sets it, the console says so.
+#[test]
+fn the_console_says_how_the_application_started() {
+    let Some(image) = lapin() else { return };
+    let mut m = restarting(&image);
+    to_next_reset(&mut m, 120_000);
+    let said = m.console().len();
+    until(&mut m, 20_000, "the next start's report", |m| {
+        m.console()[said..].contains(" failed ")
+    });
+    wait(&mut m, 10);
+    let after = &m.console()[said..];
+    assert!(
+        after.contains("start: watchdog 1 ram kept 1 rststatus seen 1 failed 01\n"),
+        "{after}"
+    );
+}
+
 /// Run until the application's first instruction: the rescue core has
 /// counted this start, and handed over.
 fn to_the_application(m: &mut Machine, limit_ms: u64) {

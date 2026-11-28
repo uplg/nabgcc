@@ -525,6 +525,10 @@ pub struct Soc<D = Box<dyn UsbDevice>> {
     /// programming that clears that byte's lowest bit leaves it set (an
     /// aged cell), once.
     pub flash_weak_word: Option<usize>,
+    /// A chip whose watchdog never sets INTST's RSTSTATUS when it
+    /// resets it (the manual says it does, table 11-2; unchecked on a
+    /// real rabbit).
+    pub rststatus_never_set: bool,
     /// Board time of the first and the latest flash operation.
     pub flash_first_op: Option<u64>,
     pub flash_last_op: u64,
@@ -622,6 +626,7 @@ impl Soc {
             flash_rules: FlashRules::new(),
             cut_power_after_flash_ops: None,
             flash_weak_word: None,
+            rststatus_never_set: false,
             flash_first_op: None,
             flash_last_op: 0,
             uart_tx: Vec::new(),
@@ -770,7 +775,9 @@ impl Soc {
             self.wdt.count = 0;
             if self.wdt.tbgcon & 0x40 != 0 {
                 self.wdt.running = false;
-                self.wdt.intst |= 1;
+                if !self.rststatus_never_set {
+                    self.wdt.intst |= 1;
+                }
                 self.pending_reset = Some(ResetCause::Watchdog);
             } else {
                 self.wdt.intst |= 0x10;
@@ -1695,6 +1702,7 @@ impl<D> Soc<D> {
             flash_rules: self.flash_rules.clone(),
             cut_power_after_flash_ops: self.cut_power_after_flash_ops,
             flash_weak_word: self.flash_weak_word,
+            rststatus_never_set: self.rststatus_never_set,
             flash_first_op: self.flash_first_op,
             flash_last_op: self.flash_last_op,
             uart_tx: self.uart_tx.clone(),

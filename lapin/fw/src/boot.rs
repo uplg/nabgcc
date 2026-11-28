@@ -70,15 +70,26 @@ pub const ASKED: u32 = u32::MAX;
 /// The words at the bottom of the internal RAM, kept across a restart
 /// (not always across a power cut, which INTST's RSTSTATUS tells apart:
 /// [`Slots::count_boot`]): `SLOT_MAGIC` there when the rest is
-/// meaningful (`FRESH` when the next start counts 0), the restarts since the application last said it was
-/// well, and where the vectors of the rescue core send interrupts and
-/// undefined instructions.
+/// meaningful (`FRESH` when the next start counts 0), with the flags
+/// of this start ([`BITTEN`], [`KEPT`], [`TRUSTED`]); the restarts
+/// since the application last said it was well; and where the vectors
+/// of the rescue core send interrupts and undefined instructions.
 pub struct Slots;
 
 const SLOTS: usize = 0x1000_0000;
 const SLOT_MAGIC: u32 = 0x5A17_B007;
 /// In the first word instead: the next start counts 0.
 const FRESH: u32 = 0xF2E5_B007;
+/// In the first word with either: RSTSTATUS was set at this start.
+pub const BITTEN: u32 = 0x10;
+/// The words were found marked at this start: the internal RAM kept
+/// them across the reset.
+pub const KEPT: u32 = 0x20;
+/// RSTSTATUS has been seen set, at this start or one before it with
+/// the words kept: the chip sets it, and a start that finds it clear
+/// is a power-on.
+pub const TRUSTED: u32 = 0x40;
+const FLAGS: u32 = BITTEN | KEPT | TRUSTED;
 
 fn slot(i: usize) -> crate::reg::Reg<u32> {
     // SAFETY: the four words below the linker's RAM, reserved for this
@@ -87,32 +98,56 @@ fn slot(i: usize) -> crate::reg::Reg<u32> {
     unsafe { crate::reg::Reg::at(SLOTS + 4 * i) }
 }
 
-/// The words meaningful, with `restarts` counted.
+/// The words meaningful, with `restarts` counted, this start's flags
+/// kept.
 fn mark(restarts: u32) {
-    slot(0).write(SLOT_MAGIC);
+    slot(0).write(SLOT_MAGIC | slot(0).read() & FLAGS);
     slot(1).write(restarts);
 }
 
 impl Slots {
     /// Count one more start; returns how many in a row the application
     /// has had without saying it was well. `bitten`: the watchdog made
-    /// this reset ([`crate::watchdog::bit_last`]). A power-on counts 0,
-    /// whatever the RAM kept; a watchdog reset whose words were lost
-    /// counts 1.
+    /// this reset ([`crate::watchdog::bit_last`]). A watchdog reset
+    /// whose words were lost counts 1.
+    ///
+    /// RSTSTATUS (manual table 11-2) is trusted only once it has been
+    /// seen set: until then a start that finds it clear but the words
+    /// kept counts as a watchdog reset, so that a chip that never sets
+    /// it still has its failed starts counted, and the rescue core
+    /// still takes over. Once trusted, a power-on counts 0 whatever the
+    /// RAM kept. The price, on a chip that does set it: a short power
+    /// cut that keeps the RAM, before its first watchdog reset, counts
+    /// as a failed start (three in a row are needed).
     pub fn count_boot(bitten: bool) -> u32 {
-        let n = match slot(0).read() {
-            _ if !bitten => 0,
-            SLOT_MAGIC => slot(1).read().saturating_add(1),
-            FRESH => 0,
-            _ => 1,
-        };
-        mark(n);
+        let first = slot(0).read();
+        let kind = first & !FLAGS;
+        let mut flags = if bitten { BITTEN | TRUSTED } else { 0 };
+        // Words lost: a watchdog reset counts 1, a power-on 0.
+        let mut n = bitten as u32;
+        if kind == SLOT_MAGIC || kind == FRESH {
+            flags |= KEPT | first & TRUSTED;
+            n = 0;
+            // Counted unless afresh, or clear on a chip that sets it.
+            if kind == SLOT_MAGIC && flags & (BITTEN | TRUSTED) != TRUSTED {
+                n = slot(1).read().saturating_add(1);
+            }
+        }
+        slot(0).write(SLOT_MAGIC | flags);
+        slot(1).write(n);
         n
+    }
+
+    /// This start's flags ([`BITTEN`], [`KEPT`], [`TRUSTED`]), and the
+    /// restarts counted, for the console.
+    pub fn report() -> (u32, u32) {
+        (slot(0).read() & FLAGS, slot(1).read())
     }
 
     /// Start afresh, as after a power cut: the next start counts 0 (the
     /// rescue core handing back to the application gives it its three
-    /// tries again).
+    /// tries again). The flags go with it: a watchdog reset sets
+    /// TRUSTED again, a power-on counts 0 after it anyway.
     pub fn fresh() {
         slot(0).write(FRESH);
     }

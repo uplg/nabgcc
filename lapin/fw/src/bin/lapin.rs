@@ -47,6 +47,7 @@ extern "C" fn main() -> ! {
     ears::init();
     uart::init();
     uart::write(b"lapin 0.1\n");
+    start_report();
 
     let mut vm = machine();
     // All of it comes out: build.rs unpacks it once to be sure.
@@ -72,6 +73,28 @@ extern "C" fn main() -> ! {
             confirmed = true;
         }
     }
+}
+
+/// How this start came, as the rescue core found it (`boot::Slots`),
+/// for the serial console: whether RSTSTATUS said the watchdog, whether
+/// the internal RAM kept the counting words, whether RSTSTATUS has been
+/// seen set (the chip sets it), and the failed starts counted. What a
+/// real rabbit says here checks the manual's table 11-2.
+fn start_report() {
+    use lapin_fw::boot::{BITTEN, KEPT, Slots, TRUSTED};
+    let (flags, failed) = Slots::report();
+    uart::write(b"start:");
+    for (bit, name) in [
+        (BITTEN, &b" watchdog "[..]),
+        (KEPT, b" ram kept "),
+        (TRUSTED, b" rststatus seen "),
+    ] {
+        uart::write(name);
+        uart::write(if flags & bit != 0 { b"1" } else { b"0" });
+    }
+    uart::write(b" failed ");
+    uart::hex8(failed as u8);
+    uart::write(b"\n");
 }
 
 /// The machine on its board. Out of line: what building it takes on
