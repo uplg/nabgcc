@@ -275,6 +275,10 @@ pub struct Vm<'m, H: Host> {
     rndval: i32,
     audio: audio::Audio,
     counttimer: u8,
+    /// Bytecodes started by `OPbytecode` since power-on: the boot
+    /// bytecode starts one only once its server has sent it, the sign
+    /// for the firmware that the network and the server work.
+    pub loaded: u32,
 }
 
 impl<'m, H: Host> Vm<'m, H> {
@@ -296,6 +300,7 @@ impl<'m, H: Host> Vm<'m, H> {
             rndval: 0,
             audio: audio::Audio::new(),
             counttimer: 0,
+            loaded: 0,
         };
         vm.vmem_init(0);
         vm

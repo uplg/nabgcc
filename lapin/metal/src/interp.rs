@@ -829,6 +829,7 @@ impl<H: Host> Vm<'_, H> {
                     }
                     let q = Self::start_bin(val(self.sget(0)));
                     self.load_heap(q);
+                    self.loaded = self.loaded.wrapping_add(1);
                     if env >= 0 {
                         let p = self.alloc_bin(env);
                         for k in 0..env {

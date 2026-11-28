@@ -139,6 +139,58 @@ fn an_application_that_keeps_restarting_is_taken_back() {
     );
 }
 
+/// The counting words as two failed starts would have left them, the
+/// third under way, on a chip whose RSTSTATUS has not been seen yet:
+/// the power-on counts one more (`lapin/fw/src/boot.rs`, `Slots`).
+fn two_failed_starts(m: &mut Machine) {
+    m.soc.iram[0..8].copy_from_slice(&[0x07, 0xB0, 0x17, 0x5A, 1, 0, 0, 0]);
+}
+
+/// An application that joins its network but never reaches its server
+/// is not confirmed: it restarts after ten minutes, and after three
+/// such starts (two counted before here) the rescue core takes over,
+/// from where a phone can put another one in. A minute's uptime
+/// confirmed it, and a new application whose network did not work
+/// stayed for good, out of the server's reach.
+#[test]
+fn an_application_that_never_reaches_its_server_is_taken_back() {
+    let Some(image) = lapin() else { return };
+    let mut m = on_network(&image, open());
+    two_failed_starts(&mut m);
+    until(&mut m, 11 * 60_000, "the rescue core taking over", |m| {
+        m.console()
+            .contains("secours: the application keeps restarting")
+    });
+    assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
+    assert!(m.console().contains("lapin: no server reached, restarting"));
+    // Not before its ten minutes.
+    assert!(m.soc.millis() > 10 * 60_000, "{} ms", m.soc.millis());
+}
+
+/// Its server reached, the application is confirmed at once: the
+/// restarts before are forgotten.
+#[test]
+fn an_application_that_reaches_its_server_is_confirmed() {
+    let Some(image) = lapin() else { return };
+    let mut m = rabbit(&image, &metal::print_number(4242));
+    two_failed_starts(&mut m);
+    runs_the_next_bytecode(&mut m, "the server's bytecode");
+    assert!(m.soc.millis() < 60_000);
+    assert_eq!(counted(&m), 0, "not confirmed");
+}
+
+/// A rabbit in setup mode (its own network, for the setup page) waits
+/// there as long as it takes: no restart past the ten minutes a
+/// station gets to reach its server.
+#[test]
+fn setup_mode_is_no_server_out_of_reach() {
+    let Some(image) = lapin() else { return };
+    let mut m = common::in_setup_mode(&image);
+    m.visitor = None;
+    wait(&mut m, 10 * 60_000 + 30_000);
+    assert_eq!(m.events, [], "{}", m.console());
+}
+
 /// The words the rescue core counts restarts in (lapin/fw/src/boot.rs,
 /// Slots), at the bottom of the internal RAM.
 const SLOT_WORDS: std::ops::Range<usize> = 0..8;

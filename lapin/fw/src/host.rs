@@ -42,6 +42,9 @@ pub struct Board {
     /// The stick was looked for once, at the first turn of the main
     /// loop; after that it comes and goes with the port's events.
     stick_tried: bool,
+    /// The bytecode last set the stick up as an access point (the
+    /// setup page's network), not a station.
+    pub master: bool,
 }
 
 /// Transfer errors in a row, no frame received, that make the stick
@@ -85,6 +88,7 @@ impl Board {
             rx_seen: 0,
             errors_at_rx: 0,
             stick_tried: false,
+            master: false,
         }
     }
 
@@ -344,6 +348,9 @@ impl Host for Board {
         // A nil name for the access point is an empty one: the C driver
         // copied from address 0.
         let name = ssid.map(cstr).unwrap_or(&[]);
+        if let 0 | 1 = mode {
+            self.master = mode == 1;
+        }
         // Any other mode changes nothing, as in the C driver; what was
         // received is thrown away all the same.
         if let (0 | 1, Some((sta, mut radio))) = (mode, self.radio()) {

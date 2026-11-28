@@ -55,6 +55,8 @@ extern "C" fn main() -> ! {
         lapin_core::lz::unpack(BOOT_PACKED, &mut memory[..BOOT_LEN]);
     });
     let mut confirmed = false;
+    // Since when the stick has been a station (or since the start).
+    let mut station_since = timer::millis();
     // The button held from the start for 20 seconds asks for the rescue
     // core (longer than the setup's 2 and the factory test's 8): the way
     // in for an application that starts but cannot take an update.
@@ -66,14 +68,34 @@ extern "C" fn main() -> ! {
             lapin_fw::boot::Slots::ask_rescue();
             watchdog::reset_now();
         }
-        // A minute up: the application is well, the rescue core can
-        // forget the restarts before (lapin_fw::boot).
-        if !confirmed && timer::millis() > 60_000 {
-            lapin_fw::boot::Slots::confirm();
-            confirmed = true;
+        // The server reached (the boot bytecode started the bytecode it
+        // sent): the application is well, the rescue core can forget
+        // the restarts before (lapin_fw::boot). Not reached after
+        // UNREACHED_MS as a station: restart without saying so, and
+        // after three such starts the rescue core takes over.
+        if !confirmed {
+            if vm.loaded != 0 {
+                lapin_fw::boot::Slots::confirm();
+                confirmed = true;
+            } else if vm.host.master {
+                station_since = timer::millis();
+            } else if timer::since(station_since) > UNREACHED_MS {
+                uart::write(b"lapin: no server reached, restarting\n");
+                watchdog::reset_now();
+            }
         }
     }
 }
+
+/// How long a start may go without reaching its server, its stick a
+/// station, before it restarts unconfirmed. Long enough for a box and
+/// its line to come back after the power cut that also restarted the
+/// rabbit (a few minutes); three such starts, half an hour without a
+/// server, hand over to the rescue core, which gives the application
+/// its three tries again after ten minutes without a visit. The time
+/// as an access point (the setup page's network, no Wi-Fi set up yet)
+/// does not count: a rabbit waiting to be set up stays as it is.
+const UNREACHED_MS: u32 = 10 * 60 * 1000;
 
 /// How this start came, as the rescue core found it (`boot::Slots`),
 /// for the serial console: whether RSTSTATUS said the watchdog, whether
