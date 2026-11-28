@@ -91,6 +91,7 @@ struct Idle {
     cpsr: u32,
     touched: u64,
     feeds: u64,
+    waits: u64,
     cycles: u64,
 }
 
@@ -261,10 +262,17 @@ impl Machine {
             cpsr: self.cpu.cpsr,
             touched: self.soc.touched,
             feeds: self.soc.feeds,
+            waits: self.soc.ext_wait_total,
             cycles: self.soc.cycles,
         };
+        // A turn that waited on the external bus is not timed by its
+        // instructions alone: the wait depends on where the bus is.
         let same = |a: &Idle, b: &Idle| {
-            a.pc == b.pc && a.r == b.r && a.cpsr == b.cpsr && a.touched == b.touched
+            a.pc == b.pc
+                && a.r == b.r
+                && a.cpsr == b.cpsr
+                && a.touched == b.touched
+                && a.waits == b.waits
         };
         if let Some(last) = self.idle
             && same(&last, &now)

@@ -696,10 +696,10 @@ impl Soc {
         next
     }
 
-    /// Whether time runs at the board's own pace (cycles skipped are
-    /// the CPU's).
+    /// Whether the processor runs at the board's own pace (cycles
+    /// skipped are the CPU's).
     pub(crate) fn at_board_pace(&self) -> bool {
-        self.cpu_hz == CLOCK_HZ && self.ext_wait == 0
+        self.cpu_hz == CLOCK_HZ
     }
 
     /// Let `cycles` pass with nothing happening, as the turns of a loop
