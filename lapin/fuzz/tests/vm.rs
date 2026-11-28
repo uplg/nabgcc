@@ -58,6 +58,16 @@ fn the_second_artifact_ends_with_the_budget() {
     ]);
 }
 
+/// A collection marking block after made-up block, each claiming most
+/// of the memory: 23 s for the fuzzer's build, the collector's walk not
+/// counted.
+#[test]
+fn a_collection_over_made_up_blocks_ends_with_the_budget() {
+    finishes(vec![
+        0x00, 0x00, 0x00, 0x2c, 0x2a, 0x00, 0x32, 0x8a, 0x32, 0xa1, 0x75, 0xd3, 0x53, 0x5d,
+    ]);
+}
+
 #[test]
 fn listswitch_down_a_cyclic_list_ends_with_the_budget() {
     finishes(cyclic(|f| {

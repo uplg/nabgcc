@@ -97,6 +97,10 @@ impl<H: Host> Vm<'_, H> {
             i += 1;
         }
         while first != -1 {
+            // Blocks a forged bytecode makes up can each claim most of
+            // the memory: as many walks as there are of them.
+            #[cfg(feature = "walk")]
+            self.host.walk();
             let k = first;
             first = self.wf(k.wrapping_add(HEADER_LIST));
             if self.wf(k) & 1 != 0 {
