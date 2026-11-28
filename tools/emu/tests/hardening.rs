@@ -92,29 +92,68 @@ fn an_image_cut_short_is_refused_with_nothing_erased() {
     }
 }
 
-/// A whole image with a rescue core other than the one in place, its
-/// trailer damaged: refused too.
+/// A whole image with a rescue core other than the one in place,
+/// marked to replace it ("LAPU", `lapin/build.sh --core-update`), its
+/// trailer's CRC wrong: refused.
 #[test]
 fn a_new_rescue_core_that_is_damaged_is_refused() {
     let Some(image) = lapin() else { return };
-    let (m, _) = flashed(&image, &with_another_core(&image));
+    let mut other = with_another_core(&image);
+    other[RESCUE - 8..RESCUE - 4].copy_from_slice(b"LAPU");
+    let (m, _) = flashed(&image, &other);
     assert_eq!(m.soc.flash_erases, 0, "something erased");
 }
 
-/// The same, with the trailer right: the whole flash rewritten (a new
-/// rescue core is allowed in when it is whole).
-#[test]
-fn a_new_rescue_core_that_is_whole_is_written() {
-    let Some(image) = lapin() else { return };
-    let mut other = with_another_core(&image);
+/// `image` with another rescue core, whole, its trailer's magic `magic`.
+fn with_another_whole_core(image: &[u8], magic: &[u8; 4]) -> Vec<u8> {
+    let mut other = with_another_core(image);
     let crc = crc32(&other[..RESCUE - 8]);
+    other[RESCUE - 8..RESCUE - 4].copy_from_slice(magic);
     other[RESCUE - 4..RESCUE].copy_from_slice(&crc.to_le_bytes());
+    other
+}
+
+/// An ordinary build ("LAPR") whose rescue core differs from the one in
+/// place, whole as it is: refused, nothing erased. The core is frozen
+/// (`lapin/rescue/core.bin`); an everyday update must never write the
+/// first sectors, where a power cut kills the rabbit (it used to write
+/// the whole flash whenever the core's bytes differed).
+#[test]
+fn an_ordinary_image_with_another_rescue_core_is_refused() {
+    let Some(image) = lapin() else { return };
+    let (m, before) = flashed(&image, &with_another_whole_core(&image, b"LAPR"));
+    assert_eq!(m.soc.flash_erases, 0, "something erased");
+    assert!(m.soc.flash == before, "the flash changed");
+}
+
+/// The same, marked to replace the core ("LAPU"): the whole flash
+/// rewritten, the one way a new rescue core gets in.
+#[test]
+fn a_new_rescue_core_marked_for_update_is_written() {
+    let Some(image) = lapin() else { return };
+    let other = with_another_whole_core(&image, b"LAPU");
     let (m, _) = flashed(&image, &other);
     assert!(
         m.soc.flash[..other.len()] == other[..],
         "the new image in place"
     );
     assert!(m.soc.flash_erases > 0, "the core rewritten too");
+}
+
+/// lapin's image from another build, cut short inside its rescue core:
+/// its vectors' literals differ from the core in place (the first 64
+/// bytes no longer match), and it used to be taken for another
+/// firmware's and written whole over the rescue core. Only the C
+/// firmware's own vectors (`boot::is_c_image`) open that way now.
+#[test]
+fn a_cut_image_from_another_build_is_refused() {
+    let Some(image) = lapin() else { return };
+    let mut cut = image[..8192].to_vec();
+    // The reset vector's literal: the core's code laid out otherwise.
+    cut[0x20] ^= 0x04;
+    let (m, before) = flashed(&image, &cut);
+    assert_eq!(m.soc.flash_erases, 0, "something erased");
+    assert!(m.soc.flash == before, "the flash changed");
 }
 
 mod rescue_network {

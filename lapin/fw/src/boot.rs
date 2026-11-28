@@ -22,6 +22,15 @@
 //! [`RESCUE_SIZE`] and ending on a trailer of its own ([`RESCUE_MAGIC`],
 //! then the CRC-32 of the bytes before it), then the application.
 //!
+//! The rescue core is frozen: `build.sh` takes it from
+//! `lapin/rescue/core.bin`, committed, not from the build, so that a
+//! change in the code it shares with the application (the USB host,
+//! the stick's driver, this file) never makes an ordinary update
+//! rewrite the first sectors. `build.sh --refreeze` takes the core
+//! built from the sources instead, on purpose; the rabbits already
+//! out then take it only from an image built `--core-update`
+//! ([`update_plan`]).
+//!
 //! The first image, which the C firmware writes once (`lapin-first.bin`,
 //! from `lapin/pack`), is the same rescue core followed by the
 //! application packed (`lapin_core::pack`, about two thirds of its
@@ -44,11 +53,13 @@ pub const APP_END: usize = flash::SETTINGS;
 pub const HEADER_LEN: usize = 16;
 /// "LAPA", little-endian.
 pub const MAGIC: u32 = 0x4150_414C;
-/// "LAPR", little-endian: the rescue core's trailer.
+/// "LAPR", little-endian: the rescue core's trailer, as every build
+/// has it (the core frozen in `lapin/rescue/core.bin`).
 pub const RESCUE_MAGIC: u32 = 0x5250_414C;
-/// The bytes at the start of an image that say it is lapin's (the
-/// vectors and the first of the rescue core).
-const SIGNATURE: usize = 64;
+/// "LAPU", little-endian: the same trailer in an image made to replace
+/// the rescue core in place (`build.sh --core-update`), the one kind
+/// of image an update writes the core from ([`update_plan`]).
+pub const CORE_UPDATE: u32 = 0x5550_414C;
 
 /// Restarts in a row without the application saying it is well, after
 /// which the rescue core takes over.
@@ -156,15 +167,6 @@ pub fn check_app(image: &[u8]) -> Option<usize> {
     (crc32(&image[12..len]) == word(image, 8)?).then_some(len)
 }
 
-/// A rescue core, padded and with its trailer: whether it is whole.
-pub fn check_rescue(core: &[u8]) -> bool {
-    let Some(core) = core.get(..RESCUE_SIZE) else {
-        return false;
-    };
-    let end = RESCUE_SIZE - 8;
-    word(core, end) == Some(RESCUE_MAGIC) && word(core, end + 4) == Some(crc32(&core[..end]))
-}
-
 /// The application in the flash, if it is whole: its reset address.
 pub fn installed_app() -> Option<u32> {
     let flash = installed_area();
@@ -203,21 +205,56 @@ pub fn installed_rescue() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(flash::BASE as *const u8, RESCUE_SIZE) }
 }
 
+/// The first words of every image the C firmware's builds (r3's, and
+/// Violet's before) have opened on, from its `sys/asm/init.s`: five
+/// `ldr pc, [pc, #0x18]`, a `nop`, two `ldr pc, [pc, #0x14]`, each
+/// vector with a literal of its own. lapin's vectors share their
+/// literals, so they read otherwise whatever the build.
+const C_VECTORS: [u32; 8] = [
+    0xE59F_F018,
+    0xE59F_F018,
+    0xE59F_F018,
+    0xE59F_F018,
+    0xE59F_F018,
+    0xE1A0_0000,
+    0xE59F_F014,
+    0xE59F_F014,
+];
+
+/// Whether `image` is the C firmware's: its vectors, their seven
+/// literals inside the flash, a length r3's own check takes (4 KB up to
+/// the settings sector).
+pub fn is_c_image(image: &[u8]) -> bool {
+    (0x1000..=APP_END - flash::BASE).contains(&image.len())
+        && C_VECTORS
+            .iter()
+            .enumerate()
+            .all(|(i, v)| word(image, 4 * i) == Some(*v))
+        && (8..15).all(|i| {
+            word(image, 4 * i).is_some_and(|a| (flash::BASE..APP_END).contains(&(a as usize)))
+        })
+}
+
 /// What part of `image` an update writes, from where; `None`: refused,
 /// nothing written.
 ///
-/// - A whole image whose rescue core is the one in place, or an
-///   application image alone: the application, if it is whole.
-/// - A whole image with another rescue core: the whole flash, only if
-///   both parts are whole (a power cut in the first 20 KB of that
-///   write still kills the rabbit: there is one rescue core).
-/// - Anything else that starts as lapin does: a damaged or cut image,
-///   refused.
-/// - An image of another firmware (the C one): the whole flash, as
-///   before there was a rescue core, with the same risk.
+/// - A whole image whose rescue core is the one in place (its bytes
+///   before the trailer), or an application image alone: the
+///   application, if it is whole.
+/// - A whole image with another rescue core: only if its trailer says
+///   [`CORE_UPDATE`] (`build.sh --core-update`, a deliberate choice: a
+///   power cut in its first 20 KB kills the rabbit, there is one
+///   rescue core) and both its parts are whole: the whole flash. An
+///   ordinary build ([`RESCUE_MAGIC`]) with another core is refused,
+///   so that no everyday update ever writes the first sectors.
+/// - The C firmware's image ([`is_c_image`]): the whole flash, as
+///   before there was a rescue core, with the same risk (the way back
+///   to the C, a documented exception).
+/// - Anything else (lapin's image cut short or damaged, or not a
+///   firmware at all): refused.
 pub fn update_plan(image: &[u8]) -> Option<(usize, &[u8])> {
-    let installed = installed_rescue();
-    if image.len() > RESCUE_SIZE && image[..RESCUE_SIZE] == *installed {
+    let end = RESCUE_SIZE - 8;
+    if image.len() > RESCUE_SIZE && image[..end] == installed_rescue()[..end] {
         let app = &image[RESCUE_SIZE..];
         let len = check_app(app)?;
         return Some((APP_BASE, &app[..len]));
@@ -225,15 +262,13 @@ pub fn update_plan(image: &[u8]) -> Option<(usize, &[u8])> {
     if let Some(len) = check_app(image) {
         return Some((APP_BASE, &image[..len]));
     }
-    if word(image, RESCUE_SIZE - 8) == Some(RESCUE_MAGIC) {
-        if !check_rescue(image) {
-            return None;
-        }
-        let len = check_app(&image[RESCUE_SIZE..])?;
-        return Some((flash::BASE, &image[..RESCUE_SIZE + len]));
+    if is_c_image(image) {
+        return Some((flash::BASE, image));
     }
-    if image.get(..SIGNATURE) == Some(&installed[..SIGNATURE]) {
+    // The trailer's CRC covers the core's bytes before it.
+    if word(image, end) != Some(CORE_UPDATE) || word(image, end + 4) != Some(crc32(&image[..end])) {
         return None;
     }
-    Some((flash::BASE, image))
+    let len = check_app(&image[RESCUE_SIZE..])?;
+    Some((flash::BASE, &image[..RESCUE_SIZE + len]))
 }
