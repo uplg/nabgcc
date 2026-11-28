@@ -221,8 +221,15 @@ impl<H: Host> Vm<'_, H> {
         self.audio.play_state = 1;
     }
 
-    /// `play_stop`.
+    /// `play_stop`. While the closing zeros of an ended stream go out
+    /// the C is already idle (state 0) and touches nothing: they are
+    /// given up, the amplifier goes off as at their end, and the codec
+    /// is not reset.
     pub(crate) fn play_stop(&mut self) {
+        if self.audio.play_state == 3 {
+            self.host.amplifier(false);
+            self.audio.play_state = 0;
+        }
         if self.audio.play_state == 0 {
             return;
         }
@@ -420,8 +427,13 @@ impl<H: Host> Vm<'_, H> {
         self.host.codec_read(VS1003_DECODE_TIME) as i32
     }
 
-    /// `rec_start`.
+    /// `rec_start`. The closing zeros of an ended stream are given up:
+    /// the C, idle as soon as the ring is empty, records at once (and
+    /// switches the amplifier off below, as here).
     pub(crate) fn rec_start(&mut self, freq: i32, gain: i32) {
+        if self.audio.play_state == 3 {
+            self.audio.play_state = 0;
+        }
         if self.audio.play_state != 0 {
             return;
         }

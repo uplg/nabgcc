@@ -42,7 +42,10 @@ pub mod op {
     pub const TABNEW: u8 = 54;
     pub const TIME: u8 = 61;
     pub const STRNEW: u8 = 62;
+    pub const STRSET: u8 = 63;
     pub const STRCPY: u8 = 64;
+    pub const VSTRCMP: u8 = 65;
+    pub const STRFIND: u8 = 66;
     pub const STRLEN: u8 = 68;
     pub const STRGET: u8 = 69;
     pub const STRSUB: u8 = 70;
@@ -63,6 +66,7 @@ pub mod op {
     pub const NETCB: u8 = 103;
     pub const NETSEND: u8 = 104;
     pub const NETSTATE: u8 = 105;
+    pub const NETCHK: u8 = 107;
     pub const NETSETMODE: u8 = 108;
     pub const NETSCAN: u8 = 109;
     pub const NETAUTH: u8 = 110;
@@ -75,6 +79,7 @@ pub mod op {
     pub const ALAW2WAV: u8 = 140;
     pub const WAV2ALAW: u8 = 141;
     pub const NETPMK: u8 = 142;
+    pub const CRYPT: u8 = 144;
 }
 
 /// A global, as a bytecode's globals hold it.

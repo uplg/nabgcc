@@ -97,10 +97,17 @@ impl<H: Host> Vm<'_, H> {
             i += 1;
         }
         while first != -1 {
+            // Blocks a forged bytecode makes up can chain into a ring, or
+            // each claim most of the memory: a step for each block, and
+            // for each 64 words walked.
+            #[cfg(feature = "walk")]
+            self.host.walk(1);
             let k = first;
             first = self.wf(k.wrapping_add(HEADER_LIST));
             if self.wf(k) & 1 != 0 {
                 let n = self.size_tab_f(k);
+                #[cfg(feature = "walk")]
+                self.host.walk(n.max(0) as u32 / 64);
                 let j = k.wrapping_add(HEADER_LENGTH);
                 for i in 0..n.max(0) {
                     let at = j.wrapping_add(i);
@@ -174,6 +181,15 @@ impl<H: Host> Vm<'_, H> {
                             // SAFETY: `from + n` is inside the heap and
                             // `0 <= to <= from`, checked above.
                             unsafe { *heap.add(to + k) = *heap.add(from + k) };
+                        }
+                    } else if newpos >= 0 {
+                        // A block whose forged size runs past the end of
+                        // the memory: the C copies all of it, whatever
+                        // lies there. Its words past the end read zero;
+                        // those that land past it are dropped.
+                        for k in 0..n.min(VMEM_LENGTH - to) {
+                            let v = self.wf((from + k) as i32);
+                            self.setf((to + k) as i32, v);
                         }
                     }
                     newpos += realsize;

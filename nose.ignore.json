@@ -36,7 +36,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "5b72bd2a17151fe7",
+      "family_id": "4decd638f7536777",
       "reason": "Two implementations of the machine's Host trait for different purposes (the differential board against the C, the fuzzer's board): only the trait's signatures are shared.",
       "owner": "lapin"
     },
@@ -91,7 +91,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "be0b936e2c9a3da6",
+      "family_id": "bde5a74c997e5226",
       "reason": "Walks of a bytecode's globals with different contracts: what the C loader takes (cref) and what the fuzzer may feed (bounded); no shared whole line.",
       "owner": "lapin"
     },

@@ -134,22 +134,39 @@ Done since:
 Open:
 
 1. **cargo-mutants** only on Léonard's go; nose gates the code it adds.
+2. **The sound conversions** are still far slower than r3's, a call for
+   each byte and Thumb code: alaw2wav of 25 KB 118 ms (r3 15), adp2wav
+   of 64 blocks 247 ms (r3 11), so a bytecode converting 140 KB of
+   ADPCM at once would be bitten where r3 is not (the boot bytecode
+   converts a block at a time). Inline ARM accessors brought them to 42
+   and 99 ms for 374 bytes of the first image's margin: not taken.
+3. **The watchdog is fed every 256 instructions**, r3 before each one:
+   several heavy natives in a row add up unfed on lapin (the "long
+   strings" scenario: 691 ms, r3 332).
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 113.5
-KB (116 228 bytes), the boot bytecode's 27.6 KB included, packed to 16
+**Flash budget.** 124 KB below the settings sector. lapin takes
+114.6
+KB (117 308 bytes), the boot bytecode's 27.6 KB included, packed to 16
 KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
-first image's unpacker in them): 9.9 KB left (lapin-full.bin is 116 876
-bytes). `lapin-first.bin` is 81 031 bytes, 20 sectors and 889 bytes
-short of a 21st. The curve and the
+first image's unpacker in them): 8.8 KB left (lapin-full.bin is 117 956
+bytes). `lapin-first.bin` is 81 579 bytes, 20 sectors and 341 bytes
+short of a 21st (the string natives in ARM code took 470 of them). The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
 loop of 500 000 opcodes, 0.68 s against 1.26 s on `fib 20`
 (`tests/lapin.rs` fails past 70 % of the C's time). Its hot loop is ARM
 code (`#[instruction_set(arm::a32)]`): Thumb's eight registers could
-not hold the machine's state.
+not hold the machine's state. So are the natives that go through a
+string a byte at a time (strfind, vstrcmp and strcmp, netChk, crypt):
+through a call for each byte they took two to ten times the C's time,
+and a strfind r3 does in a second bit lapin's watchdog; they now read a
+string that lies in the memory with no check for each byte, and beat
+r3 or match it (`tests/versus.rs`, "long strings": strfind 152 ms
+against 163, vstrcmp of 100 KB 54 against 63, netChk 13 against 17,
+crypt 92 against 88).
 
 **Limits.** `tools/emu/tests/limits.rs` measures, under the heaviest
 work (WPA3 with garenne and rekeys, the setup page deriving a key, the
@@ -182,7 +199,22 @@ one. About 10 CPU-hours found seven station bugs (a short EAPOL frame
 halting the rabbit, clear text accepted on a keyed link, a forged
 rekey message locking it out until power-off, among them), all fixed
 with regression tests; the machine showed no panic and no divergence,
-only hangs the C one has too on hostile bytecode.
+only hangs the C one has too on hostile bytecode. The `vm` target's
+board counts the steps of the walks a bytecode can make endless, or
+nearly, without an instruction (a native down a cyclic list, a call's
+tail test down a ring of jumps, the collector through made-up blocks
+or a ring of them, a call pushing 65 535 locals) against its budget,
+through `Host::walk`, which only the fuzzer's build has (feature
+`walk`); they used to hang it. A
+two-hour `vm_diff` run found the C machine of `lapin/cref` calling the
+host's memcmp for strcmp: macOS's gives -1 and 1 where newlib's, on the
+rabbit, gives the difference of the bytes, and AddressSanitizer's
+checks all the length, which strcmp takes from the longer string, past
+the shorter one and past the memory. The C machine now has newlib's
+memcmp from the shim, stopping at the first difference and reading
+zero outside its memory as lapin does (r3 reads whatever lies past its
+heap there; only a comparison equal up to the end of the memory gets
+that far).
 
 **Soak.** Two hours of garenne with sound on command, dances, ears,
 tags, group rekeys every 30 s, pairwise rekeys every 10 minutes and an
@@ -453,6 +485,13 @@ wrong:
   sheet asks for after a file and switches the amplifier off (the C
   sends nothing and leaves it on, Known defect B40); SM_OUTOFWAV is for
   stopping in the middle (data sheet 9.3) and is not needed at an end.
+  While they go out the C is already idle: a recStart gives them up and
+  records at once, as the C; a playStop gives them up and switches the
+  amplifier off, without the codec reset of a stop in the middle (the
+  C, idle, makes no call to the board). A codec that stops asking for
+  data leaves them pending, the amplifier on as the C leaves it, and
+  blocks nothing (`lapin/metal/tests/audio.rs`). The boot bytecode stops
+  a sound 500 ms after its last refill, long after the zeros went out.
   The refill asks the bytecode once (the C asks twice and drops the
   second answer, B41). recVol from a negative start is 0 (the C reads
   before the string, B38); an ADPCM step index past the table is its
@@ -521,7 +560,7 @@ apart, which the packer finds side by side; xz's best with the same
 dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
 unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
 1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 1 317 bytes short of one, and `build.sh` prints that number. At its first start the rescue
+more costs about 97 ms; the image is 766 bytes short of one, and `build.sh` prints that number. At its first start the rescue
 core finds no application but the packed one, unpacks it into the
 external RAM behind a copy of itself (3.3 s; its probabilities live in
 the external RAM too, the rescue core's stack has no room for them), checks its CRC and

@@ -396,6 +396,113 @@ fn out_of_memory_breaks_both_the_same_way() {
     assert!(c.world.log.iter().any(|call| call == "reboot"));
 }
 
+/// strcmp gives what newlib's memcmp gives on the rabbit: the difference
+/// of the first bytes that differ, not only its sign (the host's memcmp
+/// gives -1 and 1). It compares the longer string's length, past the
+/// shorter one's end: a 512 KB string against a short one made after
+/// it runs far past the short one, and stops at the first difference.
+#[test]
+fn strcmp_gives_the_difference_of_the_bytes() {
+    let mut f = main_fun();
+    for (a, b) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+        f.b(GETGLOBALB, a).b(GETGLOBALB, b).op(STRCMP).show();
+    }
+    f.int(512 * 1024).op(STRNEW).b(SETLOCALB, 0);
+    f.b(GETLOCALB, 0)
+        .int(0)
+        .int(b'q' as i32)
+        .op(STRSET)
+        .op(DROP);
+    f.b(GETGLOBALB, 0).b(GETLOCALB, 0).op(STRCMP).show();
+    f.b(GETLOCALB, 0).b(GETGLOBALB, 0).op(STRCMP).show();
+    end(&mut f);
+    let out = both(&bytecode(&[b"abc", b"abz", b"ab"], &[&f]));
+    assert!(out.starts_with("-23\r\n23\r\n99\r\n-99\r\n"), "{out}");
+}
+
+/// The natives that go through a string a byte at a time, on long ones:
+/// lapin compares, sums and ciphers what lies in the memory with no
+/// check for each byte, and must do it as the C at every edge.
+#[test]
+fn long_strings() {
+    let mut hay: Vec<u8> = (0..700).map(|i| b"abcab"[i % 5]).collect();
+    hay.extend_from_slice(b"xyz");
+    let n = hay.len() as i32;
+    let needles: [&[u8]; 6] = [b"abca", b"cab", b"zz", b"bxyz", &hay[600..], &hay[..]];
+    let mut longer = hay.clone();
+    longer.push(b'!');
+    let mut strings: Vec<&[u8]> = vec![&hay, &longer];
+    strings.extend(needles);
+    let mut f = main_fun();
+    // strfind and strfindrev, from everywhere, every length.
+    for s in 1..strings.len() as u8 {
+        for from in [-5, 0, 1, 2, 3, n - 5, n - 4, n - 3, n, n + 3] {
+            for len in [-1, 0, 1, 3, 4, 100, 2000] {
+                for o in [STRFIND, STRFINDREV] {
+                    f.b(GETGLOBALB, 0).int(from).b(GETGLOBALB, s).int(0);
+                    f.int_or_nil(len).op(o).show();
+                }
+                f.b(GETGLOBALB, 0).int(from).b(GETGLOBALB, s).int(1);
+                f.int_or_nil(len).op(STRFIND).show();
+            }
+        }
+        f.b(GETGLOBALB, 0).op(NIL_).b(GETGLOBALB, s).int(0);
+        f.op(NIL_).op(STRFINDREV).show();
+    }
+    // Comparisons: equal, longer, from inside both.
+    for (a, b) in [(0, 0), (0, 1), (1, 0), (0, 6), (6, 0), (0, 7)] {
+        f.b(GETGLOBALB, a).b(GETGLOBALB, b).op(STRCMP).show();
+        for (i, j, len) in [
+            (0, 0, -1),
+            (5, 0, -1),
+            (0, 5, -1),
+            (3, 3, 700),
+            (1, 1, 2000),
+        ] {
+            f.b(GETGLOBALB, a).int(i).b(GETGLOBALB, b).int(j);
+            f.int_or_nil(len).op(VSTRCMP).show();
+        }
+    }
+    // Checksums from even offsets (the odd ones are pinned in
+    // lapin-metal), every length up to a word and a bit, long ones.
+    for i in [0, 2, 4, 6, n - 3, n - 1] {
+        for len in [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100, 701, 702, 2000] {
+            f.b(GETGLOBALB, 0).int(i).int_or_nil(len).int(0x1234);
+            f.op(NETCHK).show();
+        }
+    }
+    // crypt and uncrypt, there and back, from any start, any length.
+    for (i, len) in [
+        (0, n),
+        (1, n - 1),
+        (3, 100),
+        (2, 1),
+        (n - 1, 1),
+        (5, n),
+        (0, 0),
+    ] {
+        f.b(GETGLOBALB, 1)
+            .int(i)
+            .int(len)
+            .int(0x47)
+            .int(47)
+            .op(CRYPT)
+            .show();
+        f.b(GETGLOBALB, 1).shows();
+        f.b(GETGLOBALB, 1)
+            .int(i)
+            .int(len)
+            .int(0x47)
+            .int(47)
+            .op(UNCRYPT)
+            .show();
+        f.b(GETGLOBALB, 1).shows();
+    }
+    end(&mut f);
+    let out = both(&bytecode(&strings, &[&f]));
+    assert!(out.contains(&format!("\r\n{}\r\n", n - 4)), "bxyz found");
+}
+
 #[test]
 fn sound_conversions() {
     // 505 samples of a saw, as 16-bit little-endian.
