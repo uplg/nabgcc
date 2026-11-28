@@ -70,9 +70,12 @@ Done since:
   (the flash is guaranteed for 100 rewrites).
 - **Every audit test can fail**: M11, A14, I1, the data toggle after a
   take-back, the I2C STOP after a timeout, the receive overflow path
-  (each seen failing on the code before its fix). A lost receive packet
-  now drops what is left of its own frame only, from the descriptor's
-  length.
+  (each seen failing on the code before its fix). A receive packet the
+  controller gives up on drops what follows up to the next short
+  packet: the stick, never acknowledged, sends that packet again, so a
+  lost last packet comes back and ends the drop (the emulator's
+  `garble_rx_packet`). Taking a lost last packet for the transfer's end
+  read its retransmission as a descriptor the sender wrote (review I1).
 - **nose**: no family left anywhere (lapin, tools/emu, scripts,
   .github), even on its full surface; `nose.ignore.json` gives the
   reason for each one that must stay; `scripts/nose.sh` gates it in

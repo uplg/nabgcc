@@ -52,6 +52,7 @@ const ED_HALT: u32 = 1;
 const ED_CARRY: u32 = 2;
 
 const CC_NO_ERROR: u32 = 0;
+const CC_CRC: u32 = 1;
 const CC_STALL: u32 = 4;
 const CC_NOT_RESPONDING: u32 = 5;
 const CC_DATA_OVERRUN: u32 = 8;
@@ -75,6 +76,11 @@ pub enum Xfer {
     Done(usize),
     Nak,
     Stall,
+    /// What the device sent came garbled: the controller saw a CRC
+    /// error, three times running, and gave up on the descriptor. It
+    /// acknowledged nothing, so the device still has the packet, and
+    /// sends it again at the next IN token.
+    Error,
 }
 
 /// A device on the root-hub port, seen at the transfer level.
@@ -682,6 +688,7 @@ impl Ohci {
             None => (CC_NOT_RESPONDING, 0),
             Some(Xfer::Nak) => return Some(false),
             Some(Xfer::Stall) => (CC_STALL, moved_on_error),
+            Some(Xfer::Error) => (CC_CRC, moved_on_error),
             Some(Xfer::Done(n)) if n > len => (CC_DATA_OVERRUN, len),
             Some(Xfer::Done(n)) if n < len && td_ctl & (1 << 18) == 0 => (CC_DATA_UNDERRUN, n),
             Some(Xfer::Done(n)) => (CC_NO_ERROR, n),

@@ -108,13 +108,20 @@ fn hears_after_an_overrun(m: &mut Machine) {
 fn oversized(len: usize, inner_at: usize) -> Vec<u8> {
     let mut inner = header(0x02, 101);
     inner.extend_from_slice(&arp_request());
+    carrying(&inner, len, inner_at, 0x0100_0000)
+}
+
+/// A frame in clear, `len` bytes long, that carries at `inner_at` of
+/// the stick's transfer a descriptor saying "`inner` follows, decrypted
+/// with CCMP, no error, under packet number `eiv` << 16 | 0xFFFF".
+fn carrying(inner: &[u8], len: usize, inner_at: usize, eiv: u32) -> Vec<u8> {
     let w0: u32 = 1 << 2 | 1 << 5 | (inner.len() as u32) << 16 | 4 << 29;
     let w1: u32 = (0x79 + 50) << 8;
     let mut fake = Vec::new();
-    for w in [w0, w1, 0x2000_FFFF, 0x0100_0000, 0, 0] {
+    for w in [w0, w1, 0x2000_FFFF, eiv, 0, 0] {
         fake.extend_from_slice(&w.to_le_bytes());
     }
-    fake.extend_from_slice(&inner);
+    fake.extend_from_slice(inner);
     let mut outer = header(0x02, 102);
     outer.extend_from_slice(&[0xAA, 0xAA, 3, 0, 0, 0, 0x08, 0x00]);
     while 24 + outer.len() < inner_at {
@@ -157,28 +164,36 @@ fn a_transfer_past_the_reassembly_buffer_is_dropped_to_its_end() {
     hears_after_an_overrun(&mut m);
 }
 
-/// Lose the second USB packet of the next frame the stick hands over,
+/// Fail USB packet `packet` of the next frame the stick hands over,
 /// right after a beacon went: the frames sent next, not a beacon, lose
 /// it (which one used to depend on where the beacons' round stood when
-/// the test got there).
-fn lose_a_packet_of_the_next_frame(m: &mut Machine) {
+/// the test got there). `garbled`: the controller gives up on it after
+/// three CRC errors, and the stick, never acknowledged, sends it again;
+/// else the stick stalls, and its bytes are lost.
+fn fail_a_packet_of_the_next_frame(m: &mut Machine, packet: usize, garbled: bool) {
     let beacon = |m: &Machine| m.radio.borrow().rx.iter().any(|f| f.data[0] == 0x80);
     until(m, 1000, "a beacon", beacon);
     until(m, 1000, "the beacon handed over", |m| {
         m.radio.borrow().rx.is_empty()
     });
     wait(m, 5);
-    m.radio.borrow_mut().lose_rx_packet = Some(1);
+    let mut radio = m.radio.borrow_mut();
+    if garbled {
+        radio.garble_rx_packet = Some(packet);
+    } else {
+        radio.lose_rx_packet = Some(packet);
+    }
 }
 
 /// A receive packet the USB controller gives up on: lapin glued what
 /// followed to the frame it lost a packet of (M11); now it drops the
-/// rest of that transfer, and hears the next frames as r3 does.
+/// rest of that transfer, and hears the next frames as r3 does. The
+/// stick sends the packet again (it was never acknowledged).
 #[test]
 fn a_lost_usb_packet_merges_no_frames() {
     let mut m = with_an_address(wpa2());
     // The ARP request arrives in two packets: its second is lost.
-    lose_a_packet_of_the_next_frame(&mut m);
+    fail_a_packet_of_the_next_frame(&mut m, 1, true);
     let eth = eth_arp();
     // The same again right behind it: the very next frame the stick
     // hands over. Glued to the packet before the lost one, it would be
@@ -193,12 +208,37 @@ fn a_lost_usb_packet_merges_no_frames() {
 /// padded to three packets; its middle one is lost.
 #[test]
 fn a_packet_lost_mid_frame_drops_that_frame_to_its_end_only() {
+    for garbled in [false, true] {
+        let mut m = with_an_address(wpa2());
+        fail_a_packet_of_the_next_frame(&mut m, 1, garbled);
+        let mut padded = eth_arp();
+        padded.resize(padded.len() + 120, 0);
+        let replies = arp_replies_to(&mut m, &[&padded, &eth_arp()], 1000);
+        assert_eq!(
+            replies, 1,
+            "garbled {garbled}: the frame after it heard, the broken one not"
+        );
+    }
+}
+
+/// The last, short, packet of a transfer lost, and sent again by the
+/// stick: lapin took a lost last packet for the end of its transfer, and
+/// the same packet sent again for the start of the next. Its bytes are
+/// the sender's: a frame from anyone in range whose last 56 bytes read
+/// as a descriptor ("decrypted with CCMP, packet number 2^48 - 1") and
+/// a frame to the rabbit put the pairwise key's counter at its end, and
+/// every frame after was a replay. (r3 checks no packet number.)
+#[test]
+fn a_packet_sent_again_after_a_loss_is_no_descriptor() {
     let mut m = with_an_address(wpa2());
-    lose_a_packet_of_the_next_frame(&mut m);
-    let mut padded = eth_arp();
-    padded.resize(padded.len() + 120, 0);
-    let replies = arp_replies_to(&mut m, &[&padded, &eth_arp()], 1000);
-    assert_eq!(replies, 1, "the frame after it heard, the broken one not");
+    let mut inner = header(0x02, 101);
+    inner.extend_from_slice(&[0xAA, 0xAA, 3, 0, 0, 0, 0x08, 0x00]);
+    // Two whole packets, then 56 bytes: the descriptor and the frame.
+    let forged = carrying(&inner, 2 * 64 + 56 - 24, 2 * 64, 0xFFFF_FFFF);
+    fail_a_packet_of_the_next_frame(&mut m, 2, true);
+    m.radio.borrow_mut().rx.push_back(RxFrame::new(forged));
+    wait(&mut m, 500);
+    assert_eq!(answers_arp(&mut m), 1, "the forged descriptor went in");
 }
 
 // ---- the stick on its port ---------------------------------------------

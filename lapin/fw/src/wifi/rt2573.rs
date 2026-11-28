@@ -225,9 +225,6 @@ static ASSEMBLY: Assembly = Assembly(UnsafeCell::new([0; ASSEMBLY_SIZE]));
 static ASSEMBLED: Shared<usize> = Shared::new(0);
 /// The rest of a transfer is being thrown away, up to its end.
 static DISCARDING: Shared<bool> = Shared::new(false);
-/// The length of the transfer being put together, from the stick's
-/// descriptor at its start (0: not known yet).
-static EXPECTED: Shared<usize> = Shared::new(0);
 
 /// Called from the USB interrupt with what came from the stick, whole
 /// packets at a time (`None`: one was lost); `last` when they end its
@@ -241,18 +238,16 @@ fn on_packet(packet: Option<&[u8]>, last: bool) {
     // SAFETY: see `Assembly`.
     let buffer = unsafe { &mut *ASSEMBLY.0.get() };
     let Some(packet) = packet else {
-        // The frame being put together is lost. Its descriptor, taken
-        // while in step with the stick, says how long the transfer is:
-        // if the packet lost was its last (short) one, nothing of it
-        // follows and the next frame is whole; otherwise what follows
-        // is dropped to the transfer's end. Lost before any descriptor
-        // was seen, the transfer's length is unknown: dropped to the
-        // next short packet, whichever transfer that ends.
-        let (at, expected) = (ASSEMBLED.get(), EXPECTED.get());
+        // The frame being put together is lost. The controller gave up
+        // on a packet it never acknowledged: the stick sends it again,
+        // and what comes next is the rest of the same transfer, its
+        // short last packet too if that was the one lost. Read as the
+        // start of a transfer, those bytes would be the sender's: what
+        // follows is dropped up to the next short packet. (Had the
+        // stick dropped the packet after all, the next frame goes with
+        // it: a frame lost, nothing let in.)
         ASSEMBLED.set(0);
-        EXPECTED.set(0);
-        let over = expected != 0 && at + PACKET >= expected && expected % PACKET != 0;
-        DISCARDING.set(!over);
+        DISCARDING.set(true);
         return;
     };
     if DISCARDING.get() {
@@ -260,13 +255,8 @@ fn on_packet(packet: Option<&[u8]>, last: bool) {
         return;
     }
     let at = ASSEMBLED.get();
-    if at == 0 && packet.len() >= 4 {
-        let len = (u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]) >> 16) & 0xFFF;
-        EXPECTED.set(24 + len as usize);
-    }
     if at + packet.len() > buffer.len() {
         ASSEMBLED.set(0);
-        EXPECTED.set(0);
         DISCARDING.set(!last);
         return;
     }
@@ -277,7 +267,6 @@ fn on_packet(packet: Option<&[u8]>, last: bool) {
         return;
     }
     ASSEMBLED.set(0);
-    EXPECTED.set(0);
     if total < 24 {
         return;
     }
