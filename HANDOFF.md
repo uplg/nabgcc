@@ -134,10 +134,10 @@ Open:
 ## Things worth knowing before continuing
 
 **Flash budget.** 124 KB below the settings sector. lapin takes 113.5
-KB (116 188 bytes), the boot bytecode's 27.6 KB included, packed to 16
+KB (116 228 bytes), the boot bytecode's 27.6 KB included, packed to 16
 KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
-first image's unpacker in them): 9.9 KB left (lapin-full.bin is 116 836
-bytes). `lapin-first.bin` is 81 011 bytes, 20 sectors and 909 bytes
+first image's unpacker in them): 9.9 KB left (lapin-full.bin is 116 876
+bytes). `lapin-first.bin` is 81 031 bytes, 20 sectors and 889 bytes
 short of a 21st. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
