@@ -359,6 +359,8 @@ impl<H: Host> Vm<'_, H> {
                         let tail = callstack <= 0 && {
                             let mut q = pc;
                             loop {
+                                #[cfg(feature = "walk")]
+                                self.host.walk(1);
                                 match b!(q) {
                                     RET => break true,
                                     GOTO => q = pcbase.wrapping_add(short!(q.wrapping_add(1))),
@@ -377,6 +379,10 @@ impl<H: Host> Vm<'_, H> {
                             sp = callstack - narg + 1;
                             callstack = ncall;
                         }
+                        // Up to 65 535 locals a call, the stack long gone
+                        // past its end.
+                        #[cfg(feature = "walk")]
+                        self.host.walk(nloc as u32 / 64);
                         for _ in 0..nloc {
                             push!(NIL);
                         }
@@ -1137,6 +1143,8 @@ impl<H: Host> Vm<'_, H> {
     fn each_string(&mut self, mut f: impl FnMut(&mut Self, i32)) {
         let mut p = val(self.sget(0));
         while p != NIL {
+            #[cfg(feature = "walk")]
+            self.host.walk(1);
             let q = val(self.fetch(p, 0));
             if q != NIL {
                 f(self, q);

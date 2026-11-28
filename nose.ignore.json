@@ -36,7 +36,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "5b72bd2a17151fe7",
+      "family_id": "4decd638f7536777",
       "reason": "Two implementations of the machine's Host trait for different purposes (the differential board against the C, the fuzzer's board): only the trait's signatures are shared.",
       "owner": "lapin"
     },
@@ -51,7 +51,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "331d1b2ae58dd6b7",
+      "family_id": "867544d660a6187b",
       "reason": "The firmware's RSN element against the one a WPA3 test forges by hand; no shared whole line.",
       "owner": "lapin"
     },
@@ -61,7 +61,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "a1adc2a4dc262de0",
+      "family_id": "f95c3e5e6ca74f4c",
       "reason": "The fuzzing harness's AES key wrap against the emulator's: the harness does not depend on the emulator (built with fuzzer instrumentation); no shared whole line.",
       "owner": "lapin"
     },
@@ -91,7 +91,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "be0b936e2c9a3da6",
+      "family_id": "bde5a74c997e5226",
       "reason": "Walks of a bytecode's globals with different contracts: what the C loader takes (cref) and what the fuzzer may feed (bounded); no shared whole line.",
       "owner": "lapin"
     },

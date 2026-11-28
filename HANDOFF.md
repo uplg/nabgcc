@@ -23,7 +23,11 @@ Nothing here has been on a real rabbit.
 The emulator tests that run the Rust firmware (`tests/lapin.rs`) and
 garenne (`tests/garenne.rs`) skip themselves when their image is not
 there, so build `lapin` first. The CPU test ROMs go in
-`tools/emu/tests/roms` (see the emulator's README).
+`tools/emu/tests/roms` (see the emulator's README). Garenne is found
+beside this repository (`../clapier/garenne/build/garenne.bin`) or
+where `NABEMU_GARENNE` says; `scripts/garenne.sh` fetches the clapier
+release the CI uses. With `NABEMU_REQUIRE_IMAGES=1`, which the CI and
+`scripts/ci-local.sh` set, a missing image fails its tests instead.
 
 ## The plan, and where it is
 
@@ -70,9 +74,12 @@ Done since:
   (the flash is guaranteed for 100 rewrites).
 - **Every audit test can fail**: M11, A14, I1, the data toggle after a
   take-back, the I2C STOP after a timeout, the receive overflow path
-  (each seen failing on the code before its fix). A lost receive packet
-  now drops what is left of its own frame only, from the descriptor's
-  length.
+  (each seen failing on the code before its fix). A receive packet the
+  controller gives up on drops what follows up to the next short
+  packet: the stick, never acknowledged, sends that packet again, so a
+  lost last packet comes back and ends the drop (the emulator's
+  `garble_rx_packet`). Taking a lost last packet for the transfer's end
+  read its retransmission as a descriptor the sender wrote (review I1).
 - **nose**: no family left anywhere (lapin, tools/emu, scripts,
   .github), even on its full surface; `nose.ignore.json` gives the
   reason for each one that must stay; `scripts/nose.sh` gates it in
@@ -125,26 +132,55 @@ Done since:
   restart; unchanged settings not rewritten; the unpacker's gamma codes
   bounded. Left for discussion: the install's restart allowance, the
   open rescue network, TCP and DHCP details of the rescue core.
+- **A second review of the station** (modern at 026385a): a lost USB
+  packet's retransmission read as a descriptor (I1), frames opened
+  under the old pairwise key poisoning the new one's counter (I2), an
+  unanswered authentication kept alive by beacons (I3), an SA Query
+  answer ignored after a scan or a busy bytecode (I4), a WPA3 offer
+  learned from message 3 never forgotten (I5), frames in clear keeping
+  a gone access point "there" (m1), null frames answered on keyed
+  links (m3), WPA3's previous group key dropped (m4), EAPOL version 3
+  refused (m5): fixed, a test each that failed before
+  (`lapin/core/src/wifi.rs`, `tools/emu/tests/c_audit.rs`,
+  `wifi_review.rs`). Left for discussion: a commit of another status
+  still ends the password exchange (m2; its comment now says so), and
+  the first handshake's group key installed after message 4 (m6).
 
 Open:
 
 1. **cargo-mutants** only on Léonard's go; nose gates the code it adds.
+2. **The sound conversions** are still far slower than r3's, a call for
+   each byte and Thumb code: alaw2wav of 25 KB 118 ms (r3 15), adp2wav
+   of 64 blocks 247 ms (r3 11), so a bytecode converting 140 KB of
+   ADPCM at once would be bitten where r3 is not (the boot bytecode
+   converts a block at a time). Inline ARM accessors brought them to 42
+   and 99 ms for 374 bytes of the first image's margin: not taken.
+3. **The watchdog is fed every 256 instructions**, r3 before each one:
+   several heavy natives in a row add up unfed on lapin (the "long
+   strings" scenario: 691 ms, r3 332).
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 114.3
-KB (117 008 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
-included, packed to 16 KB, and the rescue core's 20 KB (20 400 bytes
-used of its 20 472, the first image's unpacker in them): 9.7 KB left.
-`lapin-first.bin` is 81 069 bytes, 20 sectors and 851 bytes short of a
-21st. The curve and the
+**Flash budget.** 124 KB below the settings sector. lapin takes 114.6
+KB (117 308 bytes), the boot bytecode's 27.6 KB included, packed to 16
+KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
+first image's unpacker in them): 8.8 KB left (lapin-full.bin is 117 956
+bytes). `lapin-first.bin` is 81 579 bytes, 20 sectors and 341 bytes
+short of a 21st (the string natives in ARM code took 470 of them). The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
 loop of 500 000 opcodes, 0.68 s against 1.26 s on `fib 20`
 (`tests/lapin.rs` fails past 70 % of the C's time). Its hot loop is ARM
 code (`#[instruction_set(arm::a32)]`): Thumb's eight registers could
-not hold the machine's state.
+not hold the machine's state. So are the natives that go through a
+string a byte at a time (strfind, vstrcmp and strcmp, netChk, crypt):
+through a call for each byte they took two to ten times the C's time,
+and a strfind r3 does in a second bit lapin's watchdog; they now read a
+string that lies in the memory with no check for each byte, and beat
+r3 or match it (`tests/versus.rs`, "long strings": strfind 152 ms
+against 163, vstrcmp of 100 KB 54 against 63, netChk 13 against 17,
+crypt 92 against 88).
 
 **Limits.** `tools/emu/tests/limits.rs` measures, under the heaviest
 work (WPA3 with garenne and rekeys, the setup page deriving a key, the
@@ -177,7 +213,22 @@ one. About 10 CPU-hours found seven station bugs (a short EAPOL frame
 halting the rabbit, clear text accepted on a keyed link, a forged
 rekey message locking it out until power-off, among them), all fixed
 with regression tests; the machine showed no panic and no divergence,
-only hangs the C one has too on hostile bytecode.
+only hangs the C one has too on hostile bytecode. The `vm` target's
+board counts the steps of the walks a bytecode can make endless, or
+nearly, without an instruction (a native down a cyclic list, a call's
+tail test down a ring of jumps, the collector through made-up blocks
+or a ring of them, a call pushing 65 535 locals) against its budget,
+through `Host::walk`, which only the fuzzer's build has (feature
+`walk`); they used to hang it. A
+two-hour `vm_diff` run found the C machine of `lapin/cref` calling the
+host's memcmp for strcmp: macOS's gives -1 and 1 where newlib's, on the
+rabbit, gives the difference of the bytes, and AddressSanitizer's
+checks all the length, which strcmp takes from the longer string, past
+the shorter one and past the memory. The C machine now has newlib's
+memcmp from the shim, stopping at the first difference and reading
+zero outside its memory as lapin does (r3 reads whatever lies past its
+heap there; only a comparison equal up to the end of the memory gets
+that far).
 
 **Soak.** Two hours of garenne with sound on command, dances, ears,
 tags, group rekeys every 30 s, pairwise rekeys every 10 minutes and an
@@ -334,14 +385,17 @@ What the bytecode sees:
   access point before the disconnection): five ticks of the main loop
   (200 ms each) without a frame from the access point, about ten of
   its beacons, then three unicast probe requests a tick apart, and the
-  link is given up if none is answered (any frame from the access
-  point, a beacon, a probe response, data, counts). Counted in ticks,
+  link is given up if none is answered (its beacons and probe
+  responses count, and the frames its keys opened; on an open link
+  any data frame from it: a frame in clear with its address, which
+  anyone can send, no longer keeps a keyed link up). Counted in ticks,
   not on the clock: a scan, or a bytecode that keeps the loop from
   turning, is not taken for silence; a band too busy to hear every
   beacon still lets one through in a second (the scorecard's crowded,
   WPA3 and two-minute scenarios keep their link). While the program
   joins again, its authentication goes out once more as soon as the
-  access point's beacon is heard again, rather than at the end of the
+  access point's beacon is heard again (once a tick, three times at
+  most, the attempt's two seconds kept), rather than at the end of the
   two-second wait for an answer (open, WEP open system and WPA/WPA2
   only; WPA3's exchange and shared keys keep their own retries): back
   on the network 156 ms after the access point is on again (r3, thrown
@@ -378,8 +432,14 @@ What the access point and the air see:
   rates and the signal call for them; r3 has no case for those two
   rates and sends at 1 Mb/s, with a duration computed for the faster
   rate (its DHCP retries go out at 1 Mb/s, lapin's at 18). The signal
-  average is fed by the same frames in both (management frames from
-  the access point once associated, data frames from it).
+  average is fed by the access point's beacons and probe responses
+  once associated, and by the data frames its keys opened (any data
+  frame from it on an open link); r3 takes every management and data
+  frame with its address.
+- **Null frames** from the access point get a null frame back on an
+  open or WEP link only: on a WPA link one cannot be told from a
+  forged one (a null frame is never protected); r3 answers on any
+  link.
 - **EAPOL bodies**: messages 2 and 4 and the group key answer have
   their exact length; r3 adds 24 zero bytes.
 - **The handshake**: a message 1 sent again keeps the nonce and does
@@ -390,7 +450,8 @@ What the access point and the air see:
   always says TKIP; all four key slots are cleared on a join; a pairwise
   rekey on a running link is taken (r3 ignored it); 104-bit WEP keys
   are kept whole; the first CCMP frame is numbered 1; probe requests
-  carry a network name element. WPA2 with TKIP alone joins (r3 never
+  carry a network name element; EAPOL of 802.1X-2010 (version 3) is
+  taken, as wpa_supplicant does (r3 takes versions 1 and 2). WPA2 with TKIP alone joins (r3 never
   installs its group key, `tests/join.rs`).
 - **Shared-key authentication** with a challenge that is not 128 bytes
   ends the attempt at once and uses the first challenge element; r3
@@ -452,6 +513,13 @@ Before, radio types
   sheet asks for after a file and switches the amplifier off (the C
   sends nothing and leaves it on, Known defect B40); SM_OUTOFWAV is for
   stopping in the middle (data sheet 9.3) and is not needed at an end.
+  While they go out the C is already idle: a recStart gives them up and
+  records at once, as the C; a playStop gives them up and switches the
+  amplifier off, without the codec reset of a stop in the middle (the
+  C, idle, makes no call to the board). A codec that stops asking for
+  data leaves them pending, the amplifier on as the C leaves it, and
+  blocks nothing (`lapin/metal/tests/audio.rs`). The boot bytecode stops
+  a sound 500 ms after its last refill, long after the zeros went out.
   The refill asks the bytecode once (the C asks twice and drops the
   second answer, B41). recVol from a negative start is 0 (the C reads
   before the string, B38); an ADPCM step index past the table is its
@@ -520,7 +588,7 @@ apart, which the packer finds side by side; xz's best with the same
 dictionary does about 60.0 KB, against these 60.1) behind a header "LAPP" (packed length,
 unpacked length, CRC-32 of each). r3 writes it with the watchdog unfed
 1377 ms typically, 1937 ms at the slowest: 157 ms to spare. A sector
-more costs about 97 ms; the image is 851 bytes short of one, and `build.sh` prints that number. At its first start the rescue
+more costs about 97 ms; the image is 766 bytes short of one, and `build.sh` prints that number. At its first start the rescue
 core finds no application but the packed one, unpacks it into the
 external RAM behind a copy of itself (3.3 s; its probabilities live in
 the external RAM too, the rescue core's stack has no room for them), checks its CRC and
@@ -569,4 +637,3 @@ instruments.
 The browser page was only looked at through two screenshots.
 
 **Not exercised by any test yet, in the Rust firmware.** Transmit power
-calibration (it runs, nothing checks its effect).

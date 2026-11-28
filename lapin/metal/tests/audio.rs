@@ -139,3 +139,84 @@ fn rec_vol_from_a_negative_start_is_0() {
     assert_ne!(values[2], "0", "a real block is loud");
     assert_eq!(values[3], "0");
 }
+
+/// A stream of 3000 bytes ended by playFeed nil, without playStop; the
+/// loop callback calls `then` (an opcode taking `args` integers) at its
+/// 15th turn. Once the stream is out the codec stops raising DREQ, the
+/// closing zeros cut short: the rabbit's state 3, where the C is idle.
+fn after_the_end(then: i32, args: &[i32]) -> Board {
+    const DONE: u8 = 1;
+    const TURNS: u8 = 2;
+    let mut main = Fun::new(0, 4);
+    main.int(1).int(1).op(PLAYSTART).op(DROP);
+    main.int(2).op(LOOPCB).op(DROP).op(NIL_).op(RET);
+    let mut cb = Fun::new(1, 4);
+    let (first, end) = (cb.label(), cb.label());
+    cb.b(GETGLOBALB, DONE).jump(ELSE, first);
+    cb.op(NIL_).op(NIL_).op(NIL_).op(PLAYFEED).op(DROP);
+    cb.jump(GOTO, end).here(first);
+    cb.b(GETGLOBALB, 0).int(0).op(NIL_).op(PLAYFEED).op(DROP);
+    cb.int(DONE as i32).int(1).op(SETGLOBAL).op(DROP);
+    cb.here(end).op(NIL_).op(RET);
+    let mut lp = Fun::new(0, 4);
+    let skip = lp.label();
+    lp.int(TURNS as i32)
+        .b(GETGLOBALB, TURNS)
+        .int(1)
+        .op(ADD)
+        .op(SETGLOBAL);
+    lp.int(15).op(EQ).jump(ELSE, skip);
+    for &a in args {
+        lp.int(a);
+    }
+    lp.op(then).op(DROP).here(skip).op(NIL_).op(RET);
+    let s = stream(3000);
+    let bc = bytecode_with(&[&s], &[0, 0], &[&main, &cb, &lp]);
+    let mut mem = memory();
+    let mut vm = Vm::new(
+        Board {
+            room: FIFO,
+            ..Board::default()
+        },
+        &mut mem,
+    );
+    vm.boot(&bc);
+    let mut at_15 = 0;
+    for turn in 0..40 {
+        if turn == 14 {
+            at_15 = vm.host.writes.len();
+        }
+        vm.main_loop_once();
+        if vm.host.played.len() >= s.len() {
+            vm.host.stuck = true;
+        }
+    }
+    let mut board = vm.into_host();
+    assert!(
+        board.played.len() < s.len() + 2048,
+        "the closing zeros all went out: nothing cut short"
+    );
+    board.writes.drain(..at_15);
+    board
+}
+
+/// recStart while the closing zeros of an ended stream wait for a codec
+/// that no longer asks: the C, idle once the ring is empty, records at
+/// once; lapin used to refuse until the zeros were out, for ever here.
+#[test]
+fn rec_start_does_not_wait_for_the_closing_zeros() {
+    let board = after_the_end(RECSTART, &[8000, 0, 3]);
+    // The C's rec_start: the reset, then AICTRL0, AICTRL1, the mode.
+    assert_eq!(board.writes, [0x00, 0x0C, 0x0D, 0x00]);
+    assert!(!board.amplifier);
+}
+
+/// playStop then: the C, idle, makes no call to the board; the zeros
+/// are given up and the amplifier goes off, as at their end, without
+/// the codec's reset.
+#[test]
+fn play_stop_during_the_closing_zeros_resets_nothing() {
+    let board = after_the_end(PLAYSTOP, &[]);
+    assert_eq!(board.writes, []);
+    assert!(!board.amplifier);
+}

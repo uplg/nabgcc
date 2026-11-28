@@ -304,6 +304,11 @@ pub struct AccessPoint {
     /// `assoc_sa_query_retry_timeout`).
     pub sa_query_max_tu: u64,
     pub sa_query_retry_tu: u64,
+    /// How long the access point takes to answer a station's SA Query
+    /// (hostapd answers from user space, a few milliseconds after the
+    /// request): the answers waiting, each with the time it goes.
+    pub sa_query_answer_ms: u64,
+    answers: VecDeque<(u64, Vec<u8>)>,
     /// Messages 4 to lose, as if they never arrived: the access point
     /// sends message 3 again, in clear (it holds no key yet).
     pub lose_message_4: u32,
@@ -502,6 +507,8 @@ impl AccessPoint {
             anti_clogging_threshold: 5,
             sa_query_max_tu: 1000,
             sa_query_retry_tu: 201,
+            sa_query_answer_ms: 0,
+            answers: VecDeque::new(),
             lose_message_4: 0,
             psk,
             comeback_key: [0; 32],
@@ -687,6 +694,9 @@ impl AccessPoint {
     /// Live for a moment: handle what was heard, retransmit, beacon.
     pub fn poll(&mut self, radio: &mut Radio, now_ms: u64) {
         self.now = now_ms;
+        while let Some((_, f)) = self.answers.pop_front_if(|(at, _)| *at <= now_ms) {
+            self.emit(radio, f);
+        }
         let fresh: Vec<Vec<u8>> = radio
             .tx
             .iter()
@@ -1055,6 +1065,12 @@ impl AccessPoint {
     /// A management frame to a station, protected when its management
     /// frames are.
     fn send_management(&mut self, radio: &mut Radio, subtype: u8, sta: Mac, body: &[u8]) {
+        let f = self.management(subtype, sta, body);
+        self.emit(radio, f);
+    }
+
+    /// A management frame to `sta`, protected if the link protects them.
+    fn management(&mut self, subtype: u8, sta: Mac, body: &[u8]) -> Vec<u8> {
         let mut f = self.mgmt(subtype, sta);
         f.extend_from_slice(body);
         if let Some(s) = self
@@ -1064,7 +1080,7 @@ impl AccessPoint {
         {
             f = seal_ccmp(&s.ptk, &mut s.tx_pn, &f);
         }
-        self.emit(radio, f);
+        f
     }
 
     /// A protected management frame from a station: its clear version,
@@ -1137,7 +1153,13 @@ impl AccessPoint {
         match body[..] {
             [8, 0, a, b, ..] => {
                 // Somebody checks that we still hold their association.
-                self.send_management(radio, MGMT_ACTION, sta, &[8, 1, a, b]);
+                if self.sa_query_answer_ms == 0 {
+                    self.send_management(radio, MGMT_ACTION, sta, &[8, 1, a, b]);
+                } else {
+                    let f = self.management(MGMT_ACTION, sta, &[8, 1, a, b]);
+                    self.answers
+                        .push_back((self.now + self.sa_query_answer_ms, f));
+                }
             }
             [8, 1, a, b, ..] => {
                 let Some(s) = self.stations.get_mut(&sta) else {

@@ -2,7 +2,7 @@ name: emulator
 
 on:
   push:
-    paths: &paths ["tools/emu/**", "lapin/**", "artifacts/*.sim", "scripts/ci-local.sh", "scripts/lapin-suites.sh", ".github/**"]
+    paths: &paths ["tools/emu/**", "lapin/**", "artifacts/*.sim", "scripts/ci-local.sh", "scripts/lapin-suites.sh", "scripts/garenne.sh", ".github/**"]
   pull_request:
     paths: *paths
 
@@ -40,10 +40,12 @@ jobs:
         with:
           name: lapin-images
           # The first image too: tests/first_flash.rs and tests/rescue.rs
-          # send it.
+          # send it; and the ELF, whose symbols tests/observable.rs and
+          # tests/wifi_review.rs look up.
           path: |
             lapin/target/*-full.bin
             lapin/target/lapin-first.bin
+            lapin/target/thumbv4t-none-eabi/release/lapin
 
   lints:
     name: emulator lints
@@ -80,6 +82,9 @@ jobs:
     defaults:
       run:
         working-directory: tools/emu
+    env:
+      # A test whose image is missing fails instead of passing empty.
+      NABEMU_REQUIRE_IMAGES: 1
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -97,6 +102,8 @@ jobs:
           77ee88662552bdc885c1080c0172ff119d54db791bd73b21808cf1ff1fe5b40e  tests/roms/arm.gba
           b5cb2291df4ab314b31c598acd9bff2ccfa0b38efff29daadfe97422ce369b67  tests/roms/thumb.gba
           SUMS
+      - name: Fetch garenne
+        run: echo "NABEMU_GARENNE=$(../../scripts/garenne.sh)" >> "$GITHUB_ENV"
       - name: Every test that follows the firmware under test, on r3
         run: |
           filter=$(../../scripts/lapin-suites.sh r3)
@@ -110,6 +117,8 @@ jobs:
     defaults:
       run:
         working-directory: tools/emu
+    env:
+      NABEMU_REQUIRE_IMAGES: 1
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -122,6 +131,8 @@ jobs:
         with:
           name: lapin-images
           path: lapin/target
+      - name: Fetch garenne
+        run: echo "NABEMU_GARENNE=$(../../scripts/garenne.sh)" >> "$GITHUB_ENV"
       - name: The same acceptance tests, on the Rust firmware
         env:
           NABEMU_FIRMWARE: lapin

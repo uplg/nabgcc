@@ -85,6 +85,12 @@ pub trait Link {
     /// so a key changed before would reach a frame queued under the old
     /// one.
     fn flush(&mut self) {}
+    /// How many frames the stick opened, and handed over, wait to be
+    /// taken by `receive`: they were opened with the keys of then. None
+    /// for a link that opens a frame as it is taken.
+    fn queued(&self) -> u32 {
+        0
+    }
     fn random(&mut self, out: &mut [u8]);
     /// Say something on the console, once in a while (not in a loop).
     fn note(&mut self, _text: &[u8]) {}
@@ -106,6 +112,9 @@ pub const CRYPT_WPA2: u8 = 0x40;
 pub const CRYPT_UNSUPPORTED: u8 = 0xFF;
 
 const AUTH_TIMEOUT: u32 = 10;
+/// How many times an unanswered authentication goes again when the
+/// access point's beacon is heard, within the attempt's time.
+const AUTH_RESENDS: u8 = 3;
 const ASSOC_TIMEOUT: u32 = 10;
 const EAPOL_TIMEOUT: u32 = 600;
 const STA_ASSOC_TIMEOUT: u32 = 200;
@@ -348,7 +357,6 @@ pub struct Delivery {
 #[derive(Clone)]
 struct SoftKeys {
     tk: [u8; 16],
-    gtk: Option<(u8, [u8; 16])>,
     igtk: Option<(u16, [u8; 16])>,
     mgmt_rx_pn: u64,
     igtk_ipn: u64,
@@ -470,6 +478,12 @@ pub struct Station {
     /// exceed it is a replay.
     rx_pn: u64,
     group_rsc: [u64; 4],
+    /// After a pairwise rekey, the frames the stick had opened under the
+    /// old key and still queued then (counted down as they are taken),
+    /// and the old key's last packet number, which they are checked
+    /// against: the new key's numbers start again from 1.
+    old_frames: u32,
+    old_rx_pn: u64,
     /// The group keys installed, by identifier (bit `i` of `gtk_set`
     /// says key `i` is): the same key handed over again is not
     /// installed again, which would wind its counter back.
@@ -501,10 +515,13 @@ pub struct Station {
     next_offer: usize,
     /// The offer of the network being joined, as known when joining
     /// (`bss_known`: the scan saw it); and the one an authenticated
-    /// message 3 showed, which beats the scan's for that network.
+    /// message 3 showed, which beats the scan's for that network
+    /// (`learned_used`: the attempt under way went by it, and has seen
+    /// no checked message 3 yet).
     bss: Offer,
     bss_known: bool,
     learned: Option<Offer>,
+    learned_used: bool,
     /// The replay counter of the message 1 being answered: not the
     /// last one checked (`replay`), message 1 carries no integrity code.
     msg1_replay: [u8; 8],
@@ -523,6 +540,10 @@ pub struct Station {
     /// Ticks of the running link since the access point was last heard
     /// (see [`LOSS_TICKS`]).
     quiet: u8,
+    /// The attempt's time left when its authentication last went, and
+    /// how many times a beacon sent it again (see [`AUTH_RESENDS`]).
+    auth_sent_at: u32,
+    auth_resends: u8,
     tx: [u8; 2400],
 }
 
@@ -715,6 +736,8 @@ impl Station {
             tx_pn: 1,
             rx_pn: 0,
             group_rsc: [0; 4],
+            old_frames: 0,
+            old_rx_pn: 0,
             gtks: [[0; 32]; 4],
             gtk_set: 0,
             soft: None,
@@ -736,6 +759,7 @@ impl Station {
             bss: Offer::NONE,
             bss_known: false,
             learned: None,
+            learned_used: false,
             msg1_replay: [0; 8],
             snonce: [0; 32],
             renew_snonce: true,
@@ -751,6 +775,8 @@ impl Station {
             },
             next_offer: 0,
             quiet: 0,
+            auth_sent_at: 0,
+            auth_resends: 0,
             tx: [0; 2400],
         }
     }
@@ -1013,6 +1039,7 @@ impl Station {
         self.state = State::Scan;
         link.set_bssid(&[0; 6]);
         let own = link.mac();
+        let began = link.millis();
         for channel in 1..=14 {
             link.set_channel(channel);
             let at = self.header(&own, 0x40, 0, &BROADCAST, &BROADCAST);
@@ -1043,6 +1070,7 @@ impl Station {
                 let Some(rx) = link.receive(buffer) else {
                     continue;
                 };
+                self.old_frames = self.old_frames.saturating_sub(1);
                 let f = &buffer[..rx.len];
                 if f.len() >= 24
                     && (f[0] == 0x80 || f[0] == 0x50)
@@ -1054,6 +1082,13 @@ impl Station {
             }
         }
         self.state = held;
+        // An SA Query under way: its answer, if any, was thrown away
+        // with what was not an announcement, and the time off the
+        // channel is not the access point's silence: the procedure's
+        // clock stood still for the scan, and a request goes at once.
+        let now = link.millis();
+        self.sa_query.start = self.sa_query.start.wrapping_add(now.wrapping_sub(began));
+        self.sa_query.next = now;
         if held != State::Idle {
             let bssid = self.bssid;
             link.set_bssid(&bssid);
@@ -1174,11 +1209,17 @@ impl Station {
         self.sae_job = None;
         self.retry_assoc_at = None;
         // What an authenticated message 3 showed of this network beats
-        // what a scan heard, which anyone can forge or crowd out.
-        let offer = self
-            .learned
-            .filter(|o| same(&o.bssid, bssid))
-            .or_else(|| self.offers.iter().find(|o| same(&o.bssid, bssid)).copied());
+        // what a scan heard, which anyone can forge or crowd out; until
+        // an attempt that went by it gets no checked message 3: the
+        // network has changed its offer (WPA3 dropped, say), and a
+        // downgrade the scan was made to show would still show in the
+        // next message 3.
+        if self.learned_used {
+            self.learned = None;
+        }
+        let learned = self.learned.filter(|o| same(&o.bssid, bssid));
+        self.learned_used = learned.is_some();
+        let offer = learned.or_else(|| self.offers.iter().find(|o| same(&o.bssid, bssid)).copied());
         self.bss_known = offer.is_some();
         self.bss = offer.unwrap_or(Offer {
             bssid: *bssid,
@@ -1193,6 +1234,7 @@ impl Station {
         self.gtk_set = 0;
         self.group_rsc = [0; 4];
         self.rx_pn = 0;
+        self.old_frames = 0;
         self.security = match encryption & 0xF0 {
             CRYPT_NONE => Security::Open,
             CRYPT_WEP => {
@@ -1279,6 +1321,8 @@ impl Station {
         link.set_channel(channel);
         self.state = State::Auth;
         self.timeout = AUTH_TIMEOUT;
+        self.auth_sent_at = AUTH_TIMEOUT;
+        self.auth_resends = 0;
         self.cached = false;
         if let Security::Sae { h2e } = self.security {
             match self.pmksa.filter(|(b, ..)| b == bssid) {
@@ -1581,6 +1625,8 @@ impl Station {
     /// changed). Returns the data to hand up, if any.
     #[inline(never)]
     pub fn input(&mut self, link: &mut impl Link, frame: &mut [u8], rx: Rx) -> Option<Delivery> {
+        let old_key = self.old_frames > 0;
+        self.old_frames = self.old_frames.saturating_sub(1);
         if self.state == State::Idle || rx.len < 10 {
             return None;
         }
@@ -1589,7 +1635,7 @@ impl Station {
                 self.input_management(link, frame, rx);
                 None
             }
-            0x08 => self.input_data(link, frame, rx),
+            0x08 => self.input_data(link, frame, rx, old_key),
             _ => None,
         }
     }
@@ -1607,11 +1653,20 @@ impl Station {
         let to_us = same(&a1, &own);
         let sent_by_ap = same(&a2, &self.ap);
         let our_bss = same(&a3, &self.bssid);
-        if managed && self.state == State::Run && sent_by_ap {
-            self.rssi_sample(rx.rssi as i16);
-        }
         let from_ap = to_us && sent_by_ap && our_bss;
         let subtype = frame[0] & 0xF0;
+        if managed
+            && self.state == State::Run
+            && sent_by_ap
+            && our_bss
+            && matches!(subtype, 0x50 | 0x80)
+        {
+            // The access point's announcements, which a running link's
+            // loss count and rate go by (with what its keys opened, see
+            // `input_data`): any other management frame in clear may be
+            // anyone's.
+            self.rssi_sample(rx.rssi as i16);
+        }
         match subtype {
             0x40 if !managed => {
                 // Probe request: answer if for us or for anyone.
@@ -1643,14 +1698,18 @@ impl Station {
                     && sent_by_ap
                     && our_bss
                     && self.state == State::Auth
-                    && self.timeout < AUTH_TIMEOUT
+                    && self.timeout < self.auth_sent_at
+                    && self.auth_resends < AUTH_RESENDS
                     && !self.shared_auth
                     && !self.is_wpa3() =>
             {
                 // Joining, unanswered for a tick (the access point was
                 // off, and is back): ask again now, not at the timeout,
-                // once a tick at most.
-                self.timeout = AUTH_TIMEOUT;
+                // once a tick at most and a few times in all. The
+                // attempt's time is not put back: an access point that
+                // beacons and never answers would keep it going for ever.
+                self.auth_sent_at = self.timeout;
+                self.auth_resends += 1;
                 let ap = self.ap;
                 self.send_auth(link, &ap, 0, 1, 0);
             }
@@ -1975,8 +2034,15 @@ impl Station {
         self.send_management(link, at, false);
     }
 
+    /// `old_key`: the stick opened it before a pairwise rekey's switch.
     #[inline(never)]
-    fn input_data(&mut self, link: &mut impl Link, frame: &mut [u8], rx: Rx) -> Option<Delivery> {
+    fn input_data(
+        &mut self,
+        link: &mut impl Link,
+        frame: &mut [u8],
+        rx: Rx,
+        old_key: bool,
+    ) -> Option<Delivery> {
         if self.state != State::Eapol && self.state != State::Run {
             return None;
         }
@@ -1994,7 +2060,6 @@ impl Station {
             if !same(&a2, &self.bssid) {
                 return None;
             }
-            self.rssi_sample(rx.rssi as i16);
             (a3, a1)
         } else if direction == 1 && self.mode == Mode::Master {
             if !same(&a1, &self.bssid) {
@@ -2018,15 +2083,21 @@ impl Station {
             let soft = self.soft.as_mut()?;
             let (pn, key_id) = ccmp::header(&frame[..len])?;
             let key = if group {
-                match soft.gtk {
-                    Some((id, k)) if id == key_id => k,
-                    _ => return None,
+                // Any group key held, the one before the newest too: the
+                // access point keeps using it until every station has
+                // the new one (the stick keeps a key per identifier).
+                let i = key_id as usize & 3;
+                if self.gtk_set & 1 << i == 0 {
+                    return None;
                 }
+                let mut k = [0u8; 16];
+                k.copy_from_slice(&self.gtks[i][..16]);
+                k
             } else {
                 soft.tk
             };
             let (n, _) = ccmp::unprotect(&key, &mut frame[..len])?;
-            if !self.fresh(group, key_id, pn) {
+            if !self.fresh(group, key_id, pn, false) {
                 return None;
             }
             self.ap_keyed |= !group;
@@ -2063,7 +2134,7 @@ impl Station {
                     self.pn_unreported = true;
                     link.note(b"wifi: the stick reports no packet numbers, no replay check\n");
                 }
-            } else if !self.fresh(group, (iv >> 30) as u8, pn) {
+            } else if !self.fresh(group, (iv >> 30) as u8, pn, old_key) {
                 return None;
             }
             self.ap_keyed |= !group;
@@ -2074,27 +2145,32 @@ impl Station {
             // whatever the sender wrote, in clear: not to be believed.
             return None;
         }
-        match frame[0] & 0xF0 {
+        let subtype = frame[0] & 0xF0;
+        let body = &frame[24..len];
+        let eapol = subtype == 0x00 && body.len() >= 8 && body[..8] == LLC_EAPOL;
+        let keyed = matches!(self.security, Security::Psk { .. } | Security::Sae { .. });
+        if self.mode == Mode::Managed && keyed && !decrypted && !eapol {
+            // In clear on a keyed link: not from the key holder. A null
+            // frame too: never protected, it cannot be told from a
+            // forged one, and its answer would go at anyone's asking
+            // (the stick's acknowledgement is what an access point's
+            // poll waits for).
+            return None;
+        }
+        if self.ap_keyed && !decrypted {
+            // The access point uses the pairwise key: nothing comes in
+            // clear from it any more, not even the handshake. (Until
+            // then a message 3 sent again in clear, message 4 lost, is
+            // let in and answered.)
+            return None;
+        }
+        if self.mode == Mode::Managed && (decrypted || matches!(self.security, Security::Open)) {
+            // From the access point: its keys opened it, its number was
+            // new (on an open link nothing can tell).
+            self.rssi_sample(rx.rssi as i16);
+        }
+        match subtype {
             0x00 => {
-                let body = &frame[24..len];
-                let eapol = body.len() >= 8 && body[..8] == LLC_EAPOL;
-                let keyed = matches!(self.security, Security::Psk { .. } | Security::Sae { .. });
-                if self.mode == Mode::Managed
-                    && keyed
-                    && !decrypted
-                    && frame[1] & 0x40 == 0
-                    && !eapol
-                {
-                    // In clear on a keyed link: not from the key holder.
-                    return None;
-                }
-                if self.ap_keyed && !decrypted {
-                    // The access point uses the pairwise key: nothing
-                    // comes in clear from it any more, not even the
-                    // handshake. (Until then a message 3 sent again in
-                    // clear, message 4 lost, is let in and answered.)
-                    return None;
-                }
                 // EAPOL is the firmware's, never the bytecode's, in any
                 // mode (`rt2501_receive`); and answered only on a link
                 // that has keys to agree on.
@@ -2127,9 +2203,11 @@ impl Station {
 
     /// Whether a packet number is past the last one of its key, which
     /// it then becomes.
-    fn fresh(&mut self, group: bool, key_id: u8, pn: u64) -> bool {
+    fn fresh(&mut self, group: bool, key_id: u8, pn: u64, old_key: bool) -> bool {
         let last = if group {
             &mut self.group_rsc[key_id as usize & 3]
+        } else if old_key {
+            &mut self.old_rx_pn
         } else {
             &mut self.rx_pn
         };
@@ -2223,7 +2301,9 @@ impl Station {
     #[inline(never)]
     fn input_eapol(&mut self, link: &mut impl Link, body: &mut [u8], sealed: bool) {
         let f = &mut body[8..];
-        if f.len() < 99 || (f[0] != 1 && f[0] != 2) || f[1] != 3 || (f[4] != 0xFE && f[4] != 0x02) {
+        // 802.1X's versions 1 (2001), 2 (2004) and 3 (2010) alike, as
+        // wpa_supplicant takes them.
+        if f.len() < 99 || !(1..=3).contains(&f[0]) || f[1] != 3 || (f[4] != 0xFE && f[4] != 0x02) {
             return;
         }
         let declared = be16(f, 2) as usize + 4;
@@ -2341,7 +2421,6 @@ impl Station {
                 let old = self.soft.take().filter(|_| keep_group);
                 self.soft = Some(SoftKeys {
                     tk,
-                    gtk: old.as_ref().and_then(|o| o.gtk),
                     igtk: old.as_ref().and_then(|o| o.igtk),
                     mgmt_rx_pn: 0,
                     igtk_ipn: old.as_ref().map_or(0, |o| o.igtk_ipn),
@@ -2446,13 +2525,20 @@ impl Station {
     /// and was made to look as if it did not shows here. When they
     /// differ, what message 3 says is kept for the next attempt (see
     /// `auth`). When nothing was known of the network (its beacon
-    /// crowded out of the offers a scan remembers), message 3, whose
+    /// crowded out of the offers a scan remembers), or what was known
+    /// came from an earlier message 3, message 3, whose
     /// integrity is checked, is what it offers: the attempt goes on,
     /// unless it shows WPA3 that this attempt would have used over PSK.
     fn same_offer(&mut self, plain: &[u8]) -> bool {
         let offer = Offer::from_elements(self.bssid, plain);
+        // An attempt that went by what an earlier message 3 showed
+        // believed no beacon: both are the access point's word, and one
+        // that differs from the other is an offer that moved, no
+        // downgrade by a forger. Checked as when nothing was known.
+        let announced = self.bss_known && !self.learned_used;
         self.learned = Some(offer);
-        if self.bss_known {
+        self.learned_used = false;
+        if announced {
             let announced = if self.is_wpa1() {
                 self.bss.wpa_digest
             } else {
@@ -2518,7 +2604,15 @@ impl Station {
         if let Some(ptk) = self.next_ptk.take() {
             self.ptk = ptk;
         }
+        let old_rx_pn = self.rx_pn;
         self.install_pairwise(link, true);
+        if !self.is_wpa3() {
+            // What the stick opened before the switch, and still queued,
+            // went by the old key's numbers (counted once the new key is
+            // in: nothing opened after that is the old key's).
+            self.old_frames = link.queued();
+            self.old_rx_pn = old_rx_pn;
+        }
         if !self.is_wpa1() {
             self.install_group_keys(link, plain, Self::key_rsc(f));
         }
@@ -2633,10 +2727,8 @@ impl Station {
         self.gtks[i] = k;
         self.gtk_set |= 1 << i;
         self.group_rsc[i] = rsc;
-        if let Some(soft) = self.soft.as_mut() {
-            let mut k = [0u8; 16];
-            k.copy_from_slice(&key[..16]);
-            soft.gtk = Some((index, k));
+        if self.soft.is_some() {
+            // The firmware opens the frames, with `gtks`.
             return true;
         }
         let none = [0u8; 8];
@@ -2905,8 +2997,11 @@ impl Station {
 
     /// A frame of the password exchange from the access point. What does
     /// not fit (another algorithm, our own commit reflected, values out
-    /// of range, a confirm that does not check) is dropped silently, as
-    /// 802.11 says: going idle on it let anyone end the exchange.
+    /// of range, a confirm that does not check) is dropped silently:
+    /// going idle on it let anyone end the exchange. A commit whose
+    /// status is not ours (a refusal, or an answer in the other method)
+    /// still ends it, and nothing proves who sent it: anyone in range
+    /// can end an exchange that way, until the bytecode tries again.
     #[inline(never)]
     fn input_sae(
         &mut self,
@@ -3018,6 +3113,10 @@ mod tests {
         drawn: u8,
         /// Frames sent (t), keys set (k), waits for the stick (f).
         calls: Vec<char>,
+        /// Frames opened by the stick that wait to be taken.
+        queued: u32,
+        /// How far the clock goes at each pause (a scan's waits).
+        pause_ms: u32,
     }
 
     impl Link for Air {
@@ -3035,6 +3134,9 @@ mod tests {
         fn flush(&mut self) {
             self.calls.push('f');
         }
+        fn queued(&self) -> u32 {
+            self.queued
+        }
         fn receive(&mut self, _: &mut [u8]) -> Option<Rx> {
             None
         }
@@ -3046,7 +3148,9 @@ mod tests {
         }
         fn set_beacon(&mut self, _: Option<&[u8]>) {}
         fn set_answer_rates(&mut self, _: u16) {}
-        fn pause(&mut self) {}
+        fn pause(&mut self) {
+            self.now += self.pause_ms;
+        }
         fn random(&mut self, out: &mut [u8]) {
             // Never twice the same.
             self.drawn += 1;
@@ -3327,6 +3431,74 @@ mod tests {
         assert_eq!(s.keys, KeyState::Msg3);
     }
 
+    /// `f` protected with CCMP under `key` (identifier `id`), packet
+    /// number `pn`, as the access point sends it on a WPA3 link.
+    fn sealed(mut f: Vec<u8>, key: &[u8; 16], id: u8, pn: u64) -> Vec<u8> {
+        let len = f.len();
+        f.resize(len + ccmp::OVERHEAD, 0);
+        let n = ccmp::protect(key, id, pn, &mut f, len);
+        f.truncate(n);
+        f
+    }
+
+    /// A group rekey on a WPA3 link, where the firmware opens the frames
+    /// itself: it kept the newest group key alone, and dropped every
+    /// broadcast the access point still sent under the one before (it
+    /// does until every station has the new one). The stick keeps a key
+    /// per identifier; the firmware now does too.
+    #[test]
+    fn a_wpa3_link_keeps_the_group_key_before_the_newest() {
+        let mut s = running(Security::Sae { h2e: false });
+        let mut air = Air::default();
+        s.install_pairwise(&mut air, false);
+        let keys = [(1, [0x47; 16]), (2, [0x48; 16])];
+        for (i, k) in keys {
+            assert!(s.install_gtk(&mut air, i, &k, 0));
+        }
+        for (pn, (i, k)) in [(1, keys[0]), (1, keys[1]), (2, keys[0]), (2, keys[1])] {
+            let f = sealed(from_ap(0, &BROADCAST, &IP), &k, i, pn);
+            assert!(
+                input(&mut s, &mut air, &f, false).is_some(),
+                "key {i}, {pn}"
+            );
+        }
+    }
+
+    /// A null frame from the access point's address got an answer on
+    /// any link, while the check of what comes in clear on a keyed link
+    /// looked at the other data frames alone: anyone could have the
+    /// rabbit send, under its keys, as often as they liked. A null frame
+    /// is never protected, so on a keyed link one from the access point
+    /// cannot be told from a forged one: answered on an open link alone
+    /// (the stick acknowledges it anyway, which is what an access
+    /// point's poll waits for).
+    #[test]
+    fn a_null_frame_in_clear_is_answered_on_an_open_link_alone() {
+        for (security, answers) in [(Security::Open, 1), (WPA2, 0)] {
+            let mut s = running(security);
+            let mut air = Air::default();
+            let f = frame([0x48, 0x02], &OWN, &AP, &AP, &[]);
+            input(&mut s, &mut air, &f, false);
+            assert_eq!(air.sent.len(), answers, "{:?}", s.security);
+        }
+    }
+
+    /// 802.1X-2010 numbers its frames version 3, and wpa_supplicant takes
+    /// any version: the station took 1 and 2 alone, and never answered
+    /// an access point that speaks 3.
+    #[test]
+    fn an_eapol_frame_of_version_3_is_answered() {
+        let mut s = running(WPA2_TKIP);
+        s.state = State::Eapol;
+        s.keys = KeyState::Msg1;
+        let mut e = raw_key(95, 0x0089, 1, 0x77);
+        e[0] = 3;
+        let mut air = Air::default();
+        input(&mut s, &mut air, &eapol_frame(&e), false);
+        assert_eq!(air.sent.len(), 1, "message 2");
+        assert_eq!(s.keys, KeyState::Msg3);
+    }
+
     /// Message 1 on an open or a WEP link: the station answered it in
     /// clear and put a key in the stick's first slot (a WEP link's own
     /// key, there). The C driver handled EAPOL on WPA links alone.
@@ -3416,6 +3588,19 @@ mod tests {
         assert_eq!(akm, 0);
     }
 
+    /// `netAuth` on "Terrier", `AP` on channel 6, with `encryption` as
+    /// the scan's byte, the key the setup page derived, and `password`.
+    fn joins(s: &mut Station, air: &mut Air, encryption: u8, password: &[u8]) {
+        let key: &[u8] = if encryption == CRYPT_NONE {
+            &[]
+        } else {
+            &[0; 32]
+        };
+        s.auth(
+            air, b"Terrier", &AP, &AP, 6, 1, false, encryption, key, password,
+        );
+    }
+
     /// Joining a network cleared the stick's key 0 alone: the group
     /// keys of the last network stayed in slots 1 to 3, and the stick
     /// kept opening frames with them.
@@ -3424,18 +3609,7 @@ mod tests {
         let mut s = running(WPA2);
         s.state = State::Idle;
         let mut air = Air::default();
-        s.auth(
-            &mut air,
-            b"Terrier",
-            &AP,
-            &AP,
-            6,
-            1,
-            false,
-            CRYPT_NONE,
-            &[],
-            &[],
-        );
+        joins(&mut s, &mut air, CRYPT_NONE, &[]);
         let mut cleared: Vec<u8> = air.keys.iter().map(|(i, _)| *i).collect();
         cleared.sort();
         assert_eq!(cleared, [0, 1, 2, 3]);
@@ -3608,6 +3782,114 @@ mod tests {
         assert!(s.learned.is_some_and(|o| o.rsn.is_some()));
     }
 
+    /// What a message 3 showed of a network (WPA2 and WPA3, here) beat
+    /// the scan for ever: once the router offered WPA2 alone, the
+    /// station kept running a password exchange no one answered, and
+    /// never joined again. An attempt that used it and got no checked
+    /// message 3 now forgets it: the next goes by the scan, whose
+    /// downgrade message 3 would still show.
+    #[test]
+    fn what_message_3_showed_goes_once_an_attempt_with_it_fails() {
+        let mut s = Station::new();
+        s.learned = Some(Offer {
+            bssid: AP,
+            rsn: rsn_suites(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0]),
+            ..Offer::default()
+        });
+        s.offers[0] = Offer::from_elements(AP, &AP_RSN);
+        let mut air = Air::default();
+        let mut algorithms = Vec::new();
+        for _ in 0..3 {
+            air.sent.clear();
+            s.state = State::Idle;
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x09, b"carotte1");
+            while air.sent.is_empty() {
+                s.poll(&mut air);
+            }
+            algorithms.push(le16(&air.sent[0], 24));
+            for _ in 0..=AUTH_TIMEOUT {
+                s.tick(&mut air);
+            }
+            assert_eq!(s.state, State::Idle);
+        }
+        // SAE, as message 3 said, then the scan's PSK.
+        assert_eq!(algorithms, [3, 0, 0]);
+    }
+
+    /// A message 3, the access point's own word, says it hashes the
+    /// password to the curve, and its commit then comes by hunting and
+    /// pecking: a downgrade, which ends the attempt that went by what
+    /// message 3 said. The next goes by the scan again, and gets in.
+    /// (The fuzzer's access point said so in a message 3's key data.)
+    #[test]
+    fn an_offer_message_3_said_and_the_access_point_does_not_keep_costs_one_attempt() {
+        let mut s = Station::new();
+        let sae = rsn_suites(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0]);
+        s.learned = Some(Offer {
+            bssid: AP,
+            rsn: sae,
+            h2e: true,
+            ..Offer::default()
+        });
+        s.offers[0] = Offer {
+            bssid: AP,
+            rsn: sae,
+            ..Offer::default()
+        };
+        let mut air = Air::default();
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            air.sent.clear();
+            s.state = State::Idle;
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x0A, b"carotte1");
+            while air.sent.is_empty() {
+                s.poll(&mut air);
+            }
+            statuses.push(le16(&air.sent[0], 28));
+            // The access point's commit, by hunting and pecking.
+            let mut body = std::vec![3, 0, 1, 0, 0, 0];
+            body.extend_from_slice(&air.sent[0][30..]);
+            input(
+                &mut s,
+                &mut air,
+                &frame([0xB0, 0], &OWN, &AP, &AP, &body),
+                false,
+            );
+        }
+        assert_eq!(statuses, [126, 0]);
+        assert_eq!(s.state, State::Auth, "the exchange goes on");
+    }
+
+    /// A message 3 whose elements differ from the beacon's ends the
+    /// attempt, and the next goes by what it showed. That one's message
+    /// 3 was checked against it byte for byte too: once the access
+    /// point's offer had moved again (or a single message 3 of it
+    /// carried something more), the next attempt ended as well, though
+    /// both messages 3 were the access point's own word and no beacon
+    /// was believed. An attempt that went by what a message 3 showed now
+    /// checks the next one as one of a network nothing is known of.
+    #[test]
+    fn a_network_that_changed_its_offer_is_joined_at_the_next_attempt() {
+        let mut s = Station::new();
+        s.offers[0] = Offer::from_elements(AP, &AP_RSN);
+        let mut air = Air::default();
+        let mut more = AP_RSN.to_vec();
+        more.extend_from_slice(&[244, 1, 0]);
+        let mut joined = Vec::new();
+        for elements in [more, AP_RSN.to_vec()] {
+            s.state = State::Idle;
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x09, &[]);
+            s.state = State::Eapol;
+            s.keys = KeyState::Msg1;
+            let msg1 = eapol_key(&s, 0x0088, 1, &[0x77; 32], &[]);
+            input(&mut s, &mut air, &msg1, false);
+            message_3(&mut s, &mut air, 2, &with_gtk(&elements));
+            joined.push(s.state == State::Run);
+        }
+        // Not the beacon's: the attempt ends; then the access point's own.
+        assert_eq!(joined, [false, true]);
+    }
+
     /// The access point sends message 1 again (message 2 lost): the
     /// station drew a new nonce for each, as if each began a handshake.
     /// One nonce now serves the whole handshake, as in wpa_supplicant.
@@ -3643,18 +3925,7 @@ mod tests {
         let commit_sent = |s: &mut Station, air: &mut Air| {
             air.sent.clear();
             s.state = State::Idle;
-            s.auth(
-                air,
-                b"Terrier",
-                &AP,
-                &AP,
-                6,
-                1,
-                false,
-                CRYPT_WPA2 | 0x0A,
-                &[0; 32],
-                b"carotte",
-            );
+            joins(s, air, CRYPT_WPA2 | 0x0A, b"carotte");
             // The commit goes once worked out, a step per poll.
             while air.sent.is_empty() {
                 s.poll(air);
@@ -3703,6 +3974,68 @@ mod tests {
         assert_eq!(air.calls.first(), Some(&'t'), "{:?}", air.calls);
         let key = air.calls.iter().position(|c| *c == 'k').unwrap();
         assert!(air.calls[..key].contains(&'f'), "{:?}", air.calls);
+    }
+
+    /// A pairwise rekey on WPA2: the frames the stick opened under the
+    /// old key, still queued behind message 3, set the new key's counter
+    /// at the old key's numbers, and every frame of the new key, from 1,
+    /// was a replay until the next rekey. They are now checked against
+    /// the old key's counter (a frame recorded under it still goes once
+    /// only), and what follows them against the new one's.
+    #[test]
+    fn frames_opened_under_the_old_key_leave_the_new_one_s_counter_alone() {
+        let mut s = running(WPA2_TKIP);
+        s.ptk = [0x5C; 64];
+        let mut air = message_1(&mut s, 0x66, true);
+        let unicast = from_ap(0, &OWN, &IP);
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 199).is_some());
+        let mut signer = s.clone();
+        signer.ptk = s.next_ptk.unwrap();
+        let msg3 = eapol_key(&signer, MSG3, 2, &[0x66; 32], &with_gtk(&AP_RSN));
+        // Two frames behind message 3 in the queue, opened under the
+        // old key: the second one the first again.
+        air.queued = 2;
+        input_numbered(&mut s, &mut air, &msg3, true, 201);
+        assert!(s.next_ptk.is_none(), "rekey done");
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 202).is_some());
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 202).is_none());
+        for pn in 1..=3 {
+            let got = input_numbered(&mut s, &mut air, &unicast, true, pn);
+            assert!(got.is_some(), "{pn}");
+        }
+        assert!(input_numbered(&mut s, &mut air, &unicast, true, 3).is_none());
+    }
+
+    /// A scan while an SA Query runs (a deauthentication in clear came,
+    /// reason 7: forged, or the access point lost the keys): the scan,
+    /// which reads announcements alone, threw the answer away, and its
+    /// 1.7 s off the channel ran the procedure's second out. The link
+    /// was given up though the access point held it: a forged
+    /// deauthentication and a scan ended a protected link. The scan's
+    /// time no longer counts, and a request goes again after it.
+    #[test]
+    fn a_scan_does_not_run_an_sa_query_out() {
+        let mut s = running(Security::Sae { h2e: false });
+        let mut air = Air::default();
+        s.install_pairwise(&mut air, false);
+        let deauth = frame([0xC0, 0], &OWN, &AP, &AP, &[7, 0]);
+        input(&mut s, &mut air, &deauth, false);
+        assert_eq!(s.sa_query.sent, 1);
+        air.pause_ms = 1;
+        let mut buffer = [0u8; 2400];
+        s.scan(&mut air, None, &mut buffer, &mut |_| {});
+        assert!(air.now > SA_QUERY_MAX_MS);
+        s.poll(&mut air);
+        assert_eq!((s.state, s.sa_query.sent), (State::Run, 2));
+        // Its answer, under the keys, ends the procedure.
+        let [a, b] = s.sa_query.ids[1];
+        let answer = frame([0xD0, 0], &OWN, &AP, &AP, &[8, 1, a, b]);
+        let f = sealed(answer, &s.soft.as_ref().unwrap().tk, 0, 1);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(s.sa_query.sent, 0);
+        air.now += SA_QUERY_MAX_MS;
+        s.poll(&mut air);
+        assert_eq!(s.state, State::Run);
     }
 
     /// The access point mode answers an authentication of any sequence
@@ -3755,6 +4088,42 @@ mod tests {
         assert_eq!(s.state, State::Idle);
     }
 
+    /// Frames in clear with the access point's address, which anyone can
+    /// send, kept a keyed link "running" after its access point had
+    /// gone (WPA3's protection of management frames included): each
+    /// started the loss count again, and its strength moved the rate.
+    /// Only the access point's announcements, and what its keys opened,
+    /// count now.
+    #[test]
+    fn frames_in_clear_do_not_keep_a_gone_access_point_alive() {
+        let forged = [
+            from_ap(0, &OWN, &IP),
+            frame([0x48, 0x02], &OWN, &AP, &AP, &[]),
+            frame([0xD0, 0], &OWN, &AP, &AP, &[8, 0, 1, 2]),
+            frame([0xB0, 0], &OWN, &AP, &AP, &[0, 0, 2, 0, 0, 0]),
+        ];
+        let ticks = LOSS_TICKS + 2 * LOSS_PROBES + 1;
+        for security in [WPA2, Security::Sae { h2e: false }] {
+            let mut s = running(security);
+            let mut air = Air::default();
+            for _ in 0..ticks {
+                s.tick(&mut air);
+                for f in &forged {
+                    input(&mut s, &mut air, f, false);
+                }
+            }
+            assert_eq!(s.state, State::Idle, "{security:?}");
+        }
+        // A frame the stick opened under the keys, its number new, does.
+        let mut s = running(WPA2);
+        let mut air = Air::default();
+        for _ in 0..ticks {
+            s.tick(&mut air);
+            assert!(input(&mut s, &mut air, &from_ap(0, &OWN, &IP), true).is_some());
+        }
+        assert_eq!(s.state, State::Run);
+    }
+
     /// Joining an access point that does not answer (it was off): its
     /// beacon heard again, the authentication goes out again, once a
     /// tick at most, without waiting out the two seconds of the attempt.
@@ -3763,6 +4132,7 @@ mod tests {
         let mut s = running(WPA2);
         s.state = State::Auth;
         s.timeout = AUTH_TIMEOUT;
+        s.auth_sent_at = AUTH_TIMEOUT;
         let mut air = Air::default();
         let auths = |air: &Air| air.sent.iter().filter(|f| f[0] == 0xB0).count();
         input(&mut s, &mut air, &beacon(), false);
@@ -3771,7 +4141,27 @@ mod tests {
         input(&mut s, &mut air, &beacon(), false);
         input(&mut s, &mut air, &beacon(), false);
         assert_eq!(auths(&air), 1);
-        assert_eq!((s.state, s.timeout), (State::Auth, AUTH_TIMEOUT));
+        assert_eq!((s.state, s.timeout), (State::Auth, AUTH_TIMEOUT - 1));
+    }
+
+    /// An access point that beacons and never answers: each beacon put
+    /// the attempt's two seconds back to their start, and the station
+    /// sent its authentication once a tick for ever, never giving up to
+    /// try again. A few times now, within the attempt's own time.
+    #[test]
+    fn an_unanswered_authentication_times_out_while_beacons_come() {
+        let mut s = running(WPA2);
+        s.state = State::Idle;
+        let mut air = Air::default();
+        joins(&mut s, &mut air, CRYPT_WPA2 | 0x0A, &[]);
+        air.sent.clear();
+        for _ in 0..AUTH_TIMEOUT {
+            s.tick(&mut air);
+            input(&mut s, &mut air, &beacon(), false);
+        }
+        assert_eq!(s.state, State::Idle);
+        let auths = air.sent.iter().filter(|f| f[0] == 0xB0).count();
+        assert_eq!(auths, AUTH_RESENDS as usize);
     }
 
     /// The rate tables as the C driver's cases had them.

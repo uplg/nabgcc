@@ -218,6 +218,20 @@ pub(super) fn pop(out: &mut [u8]) -> Option<Received> {
     }
 }
 
+/// From the main program: how many frames wait in the queue.
+pub(super) fn waiting() -> u32 {
+    let (mut at, head) = (TAIL.get(), HEAD.get());
+    crate::sync::barrier();
+    let mut n = 0;
+    // Bytes the writer has finished with, from entry to entry.
+    while (head.wrapping_sub(at) as isize) > 0 {
+        let w = span(at, 4).0;
+        at += entry(u16::from_le_bytes([w[0], w[1]]) as usize);
+        n += 1;
+    }
+    n
+}
+
 /// Frames the stick delivered so far, kept or not.
 pub fn received() -> u32 {
     RECEIVED.get()

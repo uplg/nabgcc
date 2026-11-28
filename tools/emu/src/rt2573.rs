@@ -150,6 +150,11 @@ pub struct Radio {
     /// This packet (counting from 0) of the next frame handed over the
     /// bulk endpoint in fails (a stall) and its bytes are lost.
     pub lose_rx_packet: Option<usize>,
+    /// This packet (counting from 0) of the next frame handed over the
+    /// bulk endpoint in comes garbled: the controller gives up on its
+    /// descriptor after three CRC errors, and the stick, never
+    /// acknowledged, sends the same packet again into the next one.
+    pub garble_rx_packet: Option<usize>,
     /// Frames longer than MAC_CSR6 allows are handed over all the same,
     /// as a broken (or lying) stick might: the firmware's reassembly
     /// then sees a transfer longer than any it should.
@@ -696,6 +701,10 @@ impl UsbDevice for Rt2573 {
                 radio.lose_rx_packet = None;
                 self.in_pos += n;
                 return Xfer::Stall;
+            }
+            if radio.garble_rx_packet == Some(self.in_pos / PACKET) {
+                radio.garble_rx_packet = None;
+                return Xfer::Error;
             }
         }
         buf[..n].copy_from_slice(&self.inbound[self.in_pos..self.in_pos + n]);

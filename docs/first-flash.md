@@ -41,7 +41,7 @@ Each line names the test that shows it.
    spare) and 1940 ms with the manual's slowest, 50 ms an erase and 40
    µs a word (157 ms to spare) (`first_flash::r3_writes_the_first_image_within_the_watchdog_even_at_the_slowest_flash`,
    which fails under 100 ms to spare). One sector more would cost about 97 ms at the slowest; the image
-   is 851 bytes short of one (`build.sh` prints that number; the application must not grow
+   is 766 bytes short of one (`build.sh` prints that number; the application must not grow
    past it unnoticed). `lapin-full.bin` takes 1973 ms typically and is
    bitten at the slowest (`first_flash::with_the_slowest_flash_r3_is_bitten_mid_write_and_the_rescue_core_takes_over`).
    r3's sysFlash checks (a length from 4 KB to 124 KB, five `ldr pc`

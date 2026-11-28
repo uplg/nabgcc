@@ -850,6 +850,83 @@ fn bytecode_speed(r: &Rabbit, card: &mut Card) {
     card.seen(&m);
 }
 
+/// The natives that go through a string a byte at a time, on up to 100
+/// KB, once each: nothing feeds the watchdog inside one, on either
+/// firmware, so the slower one is bitten on a shorter string. lapin
+/// read and wrote each byte through a call, and came out two to ten
+/// times slower than r3 (a strfind that takes r3 1 s had lapin's
+/// watchdog bite); the sound conversions still are, by as much again.
+fn long_strings(r: &Rabbit, card: &mut Card) {
+    const LONG: i32 = 100_000;
+    let mut main = Code::new(0, 4);
+    // 100 KB of x: the 32 of global 1 doubled 12 times, cut.
+    main.op(&[GETGLOBALB, 1, SETLOCALB, ACC]).times(12, |c| {
+        c.op(&[GETLOCALB, ACC, GETLOCALB, ACC, STRCAT, SETLOCALB, ACC]);
+    });
+    main.op(&[GETLOCALB, ACC])
+        .int(0)
+        .int(LONG)
+        .op(&[STRSUB, SETLOCALB, ACC]);
+    main.int(0).say();
+    // `len` bytes of x, the byte at `at` a y, in X.
+    let needle = |c: &mut Code, len: i32, at: u8| {
+        c.op(&[GETLOCALB, ACC])
+            .int(0)
+            .int(len)
+            .op(&[STRSUB, SETLOCALB, X]);
+        c.op(&[GETLOCALB, X, INTB, at, INTB, b'y', STRSET, DROP]);
+    };
+    // `native`, its arguments ints, after the 100 KB as its first.
+    let timed = |c: &mut Code, args: &[i32], native: &[u8]| {
+        c.clock().op(&[GETLOCALB, ACC]);
+        for &a in args {
+            c.int(a);
+        }
+        c.op(native).op(&[DROP]).lap();
+    };
+    needle(&mut main, 1000, 0);
+    let find = [GETLOCALB, X, INTB, 0, NIL, STRFIND];
+    timed(&mut main, &[0], &find);
+    // r3 takes a second for the whole 100 KB.
+    needle(&mut main, 16, 15);
+    timed(&mut main, &[LONG - 32 * 1024], &find);
+    let cmp = [GETLOCALB, ACC, INTB, 0, NIL, VSTRCMP];
+    timed(&mut main, &[0], &cmp);
+    timed(&mut main, &[0, LONG, 0], &[NETCHK]);
+    timed(&mut main, &[0, LONG, 7, 3], &[CRYPT]);
+    // Into the start of the 100 KB, from further on.
+    let mut alaw = vec![GETLOCALB, ACC];
+    alaw.extend(metal::int(LONG / 2));
+    alaw.extend(metal::int(LONG / 4));
+    alaw.extend([INTB, 0, ALAW2WAV]);
+    timed(&mut main, &[0], &alaw);
+    let mut adp = vec![GETLOCALB, ACC];
+    adp.extend(metal::int(LONG - 64 * 256));
+    adp.extend(metal::int(64 * 256));
+    adp.extend([ADP2WAV]);
+    timed(&mut main, &[0], &adp);
+    main.end();
+    let text = [b'x'; 32];
+    let mut m = serving(&r.image, &program(&[Global::Str(&text)], &[&main]));
+    running(&mut m, card);
+    let names = [
+        "strfind of 1000 bytes in 100 KB, the first byte differing",
+        "strfind of 16 bytes in 32 KB, the last byte differing",
+        "vstrcmp of 100 KB, equal",
+        "netChk of 100 KB",
+        "crypt of 100 KB",
+        "alaw2wav of 25 KB",
+        "adp2wav of 64 blocks (16 KB)",
+    ];
+    until_every(&mut m, 50, 60_000, "the natives timed", |m| {
+        said(m).len() > names.len()
+    });
+    for (name, value) in names.iter().zip(&said(&m)[1..]) {
+        card.ms(*name, Some(*value as f64));
+    }
+    card.seen(&m);
+}
+
 /// Say 0, then each `natives` (code that leaves one value) `n` times,
 /// timed.
 fn timed(natives: &[(i32, &[u8])]) -> Code {
@@ -1507,6 +1584,20 @@ const GOALS: &[(&str, Goal)] = &[
         "playStart → first sound out (from the ear's start), mean of 10",
         Goal::NoWorse,
     ),
+    // The natives through a string: ARM code, the bytes of a string in
+    // the memory read with no check for each.
+    (
+        "strfind of 1000 bytes in 100 KB, the first byte differing",
+        Goal::NoWorse,
+    ),
+    (
+        "strfind of 16 bytes in 32 KB, the last byte differing",
+        Goal::NoWorse,
+    ),
+    ("vstrcmp of 100 KB, equal", Goal::NoWorse),
+    ("netChk of 100 KB", Goal::NoWorse),
+    // r3 88 ms.
+    ("crypt of 100 KB", Goal::Under(100.0)),
     // Still behind r3, held to what it takes now.
     ("open: power-on → boot bytecode running", Goal::Under(150.0)),
     ("WPA2: power-on → boot bytecode running", Goal::Under(150.0)),
@@ -1563,6 +1654,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("netScan few", scan_few),
     ("netScan crowded", scan_crowded),
     ("bytecode speed", bytecode_speed),
+    ("long strings", long_strings),
     ("rfid", rfid),
     ("button", button),
     ("polling", polling),

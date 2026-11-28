@@ -12,7 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 lapin-core = { path = "../core" }
-lapin-metal = { path = "../metal" }
+lapin-metal = { path = "../metal", features = ["walk"] }
 lapin-metal-cref = { path = "../cref", optional = true }
 
 [features]

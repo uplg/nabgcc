@@ -33,6 +33,18 @@ pub fn image() -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// A test's image or ROM that is not there: the test is skipped, and
+/// says so on its output, unless `NABEMU_REQUIRE_IMAGES` is set (the
+/// CI and `scripts/ci-local.sh` set it), when the test fails instead: a
+/// run there that skipped a test for want of its image proved nothing.
+pub fn missing(what: &str) {
+    assert!(
+        std::env::var_os("NABEMU_REQUIRE_IMAGES").is_none(),
+        "{what}, and NABEMU_REQUIRE_IMAGES wants every image there"
+    );
+    eprintln!("skipped: {what}");
+}
+
 /// Bytes from hexadecimal, white space ignored: the standards' test
 /// vectors as the unit tests quote them.
 #[cfg(test)]

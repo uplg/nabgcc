@@ -114,9 +114,11 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// All zero, evaluated where it is used: in the firmware's static
-    /// (lapin.rs). A constant, not a function returning 832 KB by value,
-    /// so that it is never built on a stack.
+    /// Zero to Rust, evaluated where it is used: in the firmware's static
+    /// (lapin.rs). On the board that static is NOLOAD (`.vmem`) and holds
+    /// what the RAM held, like r3's SRAM at the same address. A constant,
+    /// not a function returning 832 KB by value, so that it is never
+    /// built on a stack.
     pub const ZEROED: Self = Memory {
         heap: [0; VMEM_LENGTH],
         fifo: [0; AUDIO_FIFOPLAY],
@@ -171,6 +173,13 @@ pub trait Host {
     /// Called every 256 instructions (the C clears the watchdog before
     /// each one; 256 of them take far less than its two seconds).
     fn watchdog(&mut self) {}
+    /// For the fuzzer only (feature `walk`): `steps` of a walk the
+    /// bytecode can make endless, or nearly, without running an
+    /// instruction (a native down a cyclic list, a call's tail test down
+    /// a ring of jumps, the collector through blocks it made up), which
+    /// the C walks until its watchdog bites; the harness stops it there.
+    #[cfg(feature = "walk")]
+    fn walk(&self, _steps: u32) {}
     /// Milliseconds since boot (`counter_timer`).
     fn time_ms(&mut self) -> u32;
     /// Seconds since boot (`counter_timer_s`).
@@ -313,12 +322,16 @@ impl<'m, H: Host> Vm<'m, H> {
         self.run_main();
     }
 
-    /// The same for a bytecode `fill` writes straight into the memory,
-    /// from its first byte: unpacked there, the boot bytecode is not
-    /// copied once more.
-    pub fn boot_with(&mut self, fill: impl FnOnce(&mut [u8])) {
+    /// The same for a bytecode of `len` bytes that `fill` writes
+    /// straight into the memory, from its first byte: unpacked there,
+    /// the boot bytecode is not copied once more. `fill` says how many
+    /// bytes it wrote; any it fell short of are zero, not what the RAM
+    /// held before.
+    pub fn boot_with(&mut self, len: usize, fill: impl FnOnce(&mut [u8]) -> usize) {
         self.vmem_init(0);
-        fill(self.bytes_mut());
+        let memory = &mut self.bytes_mut()[..len];
+        let n = fill(memory);
+        memory[n.min(len)..].fill(0);
         self.load_heap(0);
         self.run_main();
     }
@@ -577,7 +590,12 @@ impl<'m, H: Host> Vm<'m, H> {
             unsafe { copy_forward(self.mem.heap.as_mut_ptr(), d, s, l) };
             return;
         }
-        // Past twice the memory, every byte left is out of it.
+        // Cut at twice the memory: from a destination at or above 0,
+        // every byte past that is outside it. One below 0 (a forged
+        // index, sysCpy's checks wrap) would walk back into the memory
+        // after up to 2 GB, its bytes there dropped here; the C, writing
+        // outside its memory all the way, is restarted by its watchdog
+        // long before.
         let len = len.min(2 * 4 * VMEM_LENGTH as i32);
         let mut i = 0;
         while i < len {

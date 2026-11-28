@@ -109,6 +109,8 @@ fn main() {
             .args(["-c", "-O1", "-w", "-fno-strict-aliasing", "-fwrapv"])
             // As the release firmware: none of the debug output.
             .arg("-D_NAB_SIM")
+            // newlib's memcmp, from the shim: the host's may differ.
+            .arg("-Dmemcmp=cvm_memcmp")
             // Mach-O wants a segment in section names; the sections do
             // not matter here.
             .arg("-Dsection(x)=aligned(4)")

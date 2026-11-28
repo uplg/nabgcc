@@ -58,6 +58,31 @@ extern void rs_usb_events(void);
 extern void rs_net_timer(void);
 
 int32_t _vmem_heap[VMEM_LENGTH];
+
+/* The C machine's memcmp (build.rs renames every call to it): newlib's,
+ * as the rabbit runs it, the difference of the first bytes that differ
+ * (the host's may give only its sign), compared up to there. A byte
+ * outside the machine's memory reads zero, as lapin reads it: r3 reads
+ * whatever lies there, and the host must not. */
+static uint8_t cvm_byte(const uint8_t *p)
+{
+  const uint8_t *heap = (const uint8_t *)_vmem_heap;
+  if (p < heap || p >= heap + sizeof _vmem_heap)
+    return 0;
+  return *p;
+}
+
+int cvm_memcmp(const void *a, const void *b, size_t n)
+{
+  const uint8_t *p = a, *q = b;
+  for (size_t k = 0; k < n; k++)
+  {
+    int d = cvm_byte(p + k) - cvm_byte(q + k);
+    if (d)
+      return d;
+  }
+  return 0;
+}
 volatile uint32_t counter_timer, counter_timer_s;
 uint8_t rt2501_mac[IEEE80211_ADDR_LEN];
 PDEVINFO rt2501_dev;

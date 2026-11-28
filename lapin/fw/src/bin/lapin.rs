@@ -24,6 +24,12 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 static BOOT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.lz"));
 const BOOT_LEN: usize = 28279;
 
+// NOLOAD sections, all of them (common.x): the initialisers below are
+// what Rust is told; on the board each holds what the RAM held at
+// power-on, every bit pattern a valid value of its type. The machine's
+// memory is where r3 has its own, uninitialised as well (a new string
+// shows what lay there, on both); the others are buffers filled before
+// they are read (the scan results up to their count).
 #[unsafe(link_section = ".vmem")]
 static mut MEMORY: Memory = Memory::ZEROED;
 #[unsafe(link_section = ".xram.station")]
@@ -51,8 +57,8 @@ extern "C" fn main() -> ! {
 
     let mut vm = machine();
     // All of it comes out: build.rs unpacks it once to be sure.
-    vm.boot_with(|memory| {
-        lapin_core::lz::unpack(BOOT_PACKED, &mut memory[..BOOT_LEN]);
+    vm.boot_with(BOOT_LEN, |memory| {
+        lapin_core::lz::unpack(BOOT_PACKED, memory)
     });
     let mut confirmed = false;
     // Since when the stick has been a station (or since the start).
