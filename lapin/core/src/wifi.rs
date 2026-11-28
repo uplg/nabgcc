@@ -3425,6 +3425,16 @@ mod tests {
         assert_eq!(s.keys, KeyState::Msg3);
     }
 
+    /// `f` protected with CCMP under `key` (identifier `id`), packet
+    /// number `pn`, as the access point sends it on a WPA3 link.
+    fn sealed(mut f: Vec<u8>, key: &[u8; 16], id: u8, pn: u64) -> Vec<u8> {
+        let len = f.len();
+        f.resize(len + ccmp::OVERHEAD, 0);
+        let n = ccmp::protect(key, id, pn, &mut f, len);
+        f.truncate(n);
+        f
+    }
+
     /// A group rekey on a WPA3 link, where the firmware opens the frames
     /// itself: it kept the newest group key alone, and dropped every
     /// broadcast the access point still sent under the one before (it
@@ -3440,11 +3450,7 @@ mod tests {
             assert!(s.install_gtk(&mut air, i, &k, 0));
         }
         for (pn, (i, k)) in [(1, keys[0]), (1, keys[1]), (2, keys[0]), (2, keys[1])] {
-            let mut f = from_ap(0, &BROADCAST, &IP);
-            let len = f.len();
-            f.resize(len + ccmp::OVERHEAD, 0);
-            let n = ccmp::protect(&k, i, pn, &mut f, len);
-            f.truncate(n);
+            let f = sealed(from_ap(0, &BROADCAST, &IP), &k, i, pn);
             assert!(
                 input(&mut s, &mut air, &f, false).is_some(),
                 "key {i}, {pn}"
@@ -3576,6 +3582,19 @@ mod tests {
         assert_eq!(akm, 0);
     }
 
+    /// `netAuth` on "Terrier", `AP` on channel 6, with `encryption` as
+    /// the scan's byte, the key the setup page derived, and `password`.
+    fn joins(s: &mut Station, air: &mut Air, encryption: u8, password: &[u8]) {
+        let key: &[u8] = if encryption == CRYPT_NONE {
+            &[]
+        } else {
+            &[0; 32]
+        };
+        s.auth(
+            air, b"Terrier", &AP, &AP, 6, 1, false, encryption, key, password,
+        );
+    }
+
     /// Joining a network cleared the stick's key 0 alone: the group
     /// keys of the last network stayed in slots 1 to 3, and the stick
     /// kept opening frames with them.
@@ -3584,18 +3603,7 @@ mod tests {
         let mut s = running(WPA2);
         s.state = State::Idle;
         let mut air = Air::default();
-        s.auth(
-            &mut air,
-            b"Terrier",
-            &AP,
-            &AP,
-            6,
-            1,
-            false,
-            CRYPT_NONE,
-            &[],
-            &[],
-        );
+        joins(&mut s, &mut air, CRYPT_NONE, &[]);
         let mut cleared: Vec<u8> = air.keys.iter().map(|(i, _)| *i).collect();
         cleared.sort();
         assert_eq!(cleared, [0, 1, 2, 3]);
@@ -3788,18 +3796,7 @@ mod tests {
         for _ in 0..3 {
             air.sent.clear();
             s.state = State::Idle;
-            s.auth(
-                &mut air,
-                b"Terrier",
-                &AP,
-                &AP,
-                6,
-                1,
-                false,
-                CRYPT_WPA2 | 0x09,
-                &[0; 32],
-                b"carotte1",
-            );
+            joins(&mut s, &mut air, CRYPT_WPA2 | 0x09, b"carotte1");
             while air.sent.is_empty() {
                 s.poll(&mut air);
             }
@@ -3848,18 +3845,7 @@ mod tests {
         let commit_sent = |s: &mut Station, air: &mut Air| {
             air.sent.clear();
             s.state = State::Idle;
-            s.auth(
-                air,
-                b"Terrier",
-                &AP,
-                &AP,
-                6,
-                1,
-                false,
-                CRYPT_WPA2 | 0x0A,
-                &[0; 32],
-                b"carotte",
-            );
+            joins(s, air, CRYPT_WPA2 | 0x0A, b"carotte");
             // The commit goes once worked out, a step per poll.
             while air.sent.is_empty() {
                 s.poll(air);
@@ -3963,12 +3949,8 @@ mod tests {
         assert_eq!((s.state, s.sa_query.sent), (State::Run, 2));
         // Its answer, under the keys, ends the procedure.
         let [a, b] = s.sa_query.ids[1];
-        let mut f = frame([0xD0, 0], &OWN, &AP, &AP, &[8, 1, a, b]);
-        let len = f.len();
-        f.resize(len + ccmp::OVERHEAD, 0);
-        let tk = s.soft.as_ref().unwrap().tk;
-        let n = ccmp::protect(&tk, 0, 1, &mut f, len);
-        f.truncate(n);
+        let answer = frame([0xD0, 0], &OWN, &AP, &AP, &[8, 1, a, b]);
+        let f = sealed(answer, &s.soft.as_ref().unwrap().tk, 0, 1);
         input(&mut s, &mut air, &f, false);
         assert_eq!(s.sa_query.sent, 0);
         air.now += SA_QUERY_MAX_MS;
@@ -4091,18 +4073,7 @@ mod tests {
         let mut s = running(WPA2);
         s.state = State::Idle;
         let mut air = Air::default();
-        s.auth(
-            &mut air,
-            b"Terrier",
-            &AP,
-            &AP,
-            6,
-            1,
-            false,
-            CRYPT_WPA2 | 0x0A,
-            &[0; 32],
-            &[],
-        );
+        joins(&mut s, &mut air, CRYPT_WPA2 | 0x0A, &[]);
         air.sent.clear();
         for _ in 0..AUTH_TIMEOUT {
             s.tick(&mut air);
