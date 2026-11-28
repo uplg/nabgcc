@@ -348,7 +348,6 @@ pub struct Delivery {
 #[derive(Clone)]
 struct SoftKeys {
     tk: [u8; 16],
-    gtk: Option<(u8, [u8; 16])>,
     igtk: Option<(u16, [u8; 16])>,
     mgmt_rx_pn: u64,
     igtk_ipn: u64,
@@ -2018,10 +2017,16 @@ impl Station {
             let soft = self.soft.as_mut()?;
             let (pn, key_id) = ccmp::header(&frame[..len])?;
             let key = if group {
-                match soft.gtk {
-                    Some((id, k)) if id == key_id => k,
-                    _ => return None,
+                // Any group key held, the one before the newest too: the
+                // access point keeps using it until every station has
+                // the new one (the stick keeps a key per identifier).
+                let i = key_id as usize & 3;
+                if self.gtk_set & 1 << i == 0 {
+                    return None;
                 }
+                let mut k = [0u8; 16];
+                k.copy_from_slice(&self.gtks[i][..16]);
+                k
             } else {
                 soft.tk
             };
@@ -2343,7 +2348,6 @@ impl Station {
                 let old = self.soft.take().filter(|_| keep_group);
                 self.soft = Some(SoftKeys {
                     tk,
-                    gtk: old.as_ref().and_then(|o| o.gtk),
                     igtk: old.as_ref().and_then(|o| o.igtk),
                     mgmt_rx_pn: 0,
                     igtk_ipn: old.as_ref().map_or(0, |o| o.igtk_ipn),
@@ -2635,10 +2639,8 @@ impl Station {
         self.gtks[i] = k;
         self.gtk_set |= 1 << i;
         self.group_rsc[i] = rsc;
-        if let Some(soft) = self.soft.as_mut() {
-            let mut k = [0u8; 16];
-            k.copy_from_slice(&key[..16]);
-            soft.gtk = Some((index, k));
+        if self.soft.is_some() {
+            // The firmware opens the frames, with `gtks`.
             return true;
         }
         let none = [0u8; 8];
@@ -3327,6 +3329,33 @@ mod tests {
         msg2[81..97].fill(0);
         assert_eq!(mic, hmac_md5(&s.ptk[..16], &[&msg2]));
         assert_eq!(s.keys, KeyState::Msg3);
+    }
+
+    /// A group rekey on a WPA3 link, where the firmware opens the frames
+    /// itself: it kept the newest group key alone, and dropped every
+    /// broadcast the access point still sent under the one before (it
+    /// does until every station has the new one). The stick keeps a key
+    /// per identifier; the firmware now does too.
+    #[test]
+    fn a_wpa3_link_keeps_the_group_key_before_the_newest() {
+        let mut s = running(Security::Sae { h2e: false });
+        let mut air = Air::default();
+        s.install_pairwise(&mut air, false);
+        let keys = [(1, [0x47; 16]), (2, [0x48; 16])];
+        for (i, k) in keys {
+            assert!(s.install_gtk(&mut air, i, &k, 0));
+        }
+        for (pn, (i, k)) in [(1, keys[0]), (1, keys[1]), (2, keys[0]), (2, keys[1])] {
+            let mut f = from_ap(0, &BROADCAST, &IP);
+            let len = f.len();
+            f.resize(len + ccmp::OVERHEAD, 0);
+            let n = ccmp::protect(&k, i, pn, &mut f, len);
+            f.truncate(n);
+            assert!(
+                input(&mut s, &mut air, &f, false).is_some(),
+                "key {i}, {pn}"
+            );
+        }
     }
 
     /// A null frame from the access point's address got an answer on
