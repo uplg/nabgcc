@@ -146,8 +146,7 @@ Open:
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes
-114.6
+**Flash budget.** 124 KB below the settings sector. lapin takes 114.6
 KB (117 308 bytes), the boot bytecode's 27.6 KB included, packed to 16
 KB, and the rescue core's 20 KB (20 280 bytes used of its 20 472, the
 first image's unpacker in them): 8.8 KB left (lapin-full.bin is 117 956
@@ -609,4 +608,3 @@ instruments.
 The browser page was only looked at through two screenshots.
 
 **Not exercised by any test yet, in the Rust firmware.** Transmit power
-calibration (it runs, nothing checks its effect).
