@@ -17,20 +17,21 @@
 mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
 
 use common::bc::{self, Global, op::*};
 use common::{
-    BSSID, PASSPHRASE, SSID, UID, ap_saw, authorized, find, garenne, garenne_log, handshakes,
-    in_parallel, in_setup_mode, lapin, machine, note, on_network, on_wpa3_network, open,
-    pcm_8k_header, phone, r3, restarted, serve, serve_first, serving, terrier, until, until_every,
-    wait, wpa2,
+    BSSID, PASSPHRASE, SSID, UID, answering, ap_saw, authorized, find, garenne, garenne_log,
+    handshakes, in_parallel, in_setup_mode, lapin, machine, note, on_network, on_wpa3_network,
+    open, pcm_8k_header, phone, r3, restarted, serve, serve_first, serving, terrier, until,
+    until_every, wait, wpa2,
 };
 use nabemu::air::{AccessPoint, ApEvent, Security};
 use nabemu::config::{Config, Wifi};
 use nabemu::lan::Lan;
 use nabemu::rfid::Tag;
 use nabemu::visitor::Link;
-use nabemu::{DEFAULT_MAC, Machine, metal};
+use nabemu::{DEFAULT_MAC, Machine, Snapshot, metal};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fw {
@@ -539,15 +540,28 @@ fn at_home(sound: bool, busy: bool) -> Vec<u8> {
 }
 
 /// The rabbit on the home network, running `at_home`, two seconds after
-/// it got there.
+/// it got there. Without sound or business, the scenarios that start so
+/// (four of them, on each firmware) go on from one rabbit that got there.
 fn at_home_joined(r: &Rabbit, card: &mut Card, sound: bool, busy: bool) -> Machine {
+    let mut m = if sound || busy {
+        at_home_there(r, sound, busy)
+    } else {
+        static THERE: [OnceLock<Snapshot>; 2] = [OnceLock::new(), OnceLock::new()];
+        let there = THERE[r.fw as usize].get_or_init(|| at_home_there(r, false, false).snapshot());
+        there.resume_serving(answering(metal::boot_response(&at_home(false, false))))
+    };
+    card.started(&mut m);
+    wait(&mut m, 2000);
+    m
+}
+
+/// The rabbit on the home network, as it gets there running `at_home`.
+fn at_home_there(r: &Rabbit, sound: bool, busy: bool) -> Machine {
     let mut m = on_network(&r.image, wpa2());
     serve(&mut m, metal::boot_response(&at_home(sound, busy)));
     until(&mut m, 60_000, "the program on its network", |m| {
         says(m) > 0 && authorized(m) && (!sound || m.soc.board.codec.current.is_some())
     });
-    card.started(&mut m);
-    wait(&mut m, 2000);
     m
 }
 
@@ -985,11 +999,16 @@ fn button(r: &Rabbit, card: &mut Card) {
     let mut runs = Vec::new();
     let mut past = 0;
     let mut sound = (0.0, 0.0);
+    // The phases go on from one boot.
+    let mut booted = serving(&r.image, &reacting());
+    card.booting(&mut booted);
+    running(&mut booted, card);
+    let ran = booted.soc.millis();
     for phase in 0..PHASES {
-        let mut m = serving(&r.image, &reacting());
-        card.booting(&mut m);
-        running(&mut m, card);
-        wait(&mut m, 1000 + phase * 5);
+        booted.run_until_ms(ran + 1000 + phase * 5);
+        let mut m = booted
+            .snapshot()
+            .resume_serving(answering(metal::boot_response(&reacting())));
         let teeth = m.soc.board.ears.map(|e| e.pulses);
         let moved = |m: &Machine| {
             m.soc
@@ -1104,14 +1123,20 @@ fn polling(r: &Rabbit, card: &mut Card) {
     ];
     let bytecode = program(&globals, &[&main, &poll]);
     let mut runs = Vec::new();
-    let mut turns = 0.0;
+    // The phases go on from one boot.
+    let mut counted = serving(&r.image, &bytecode);
+    card.booting(&mut counted);
+    running(&mut counted, card);
+    until(&mut counted, 60_000, "the loop counted", |m| {
+        said(m).len() >= 2
+    });
+    let turns = said(&counted)[1] as f64;
+    let at = counted.soc.millis();
     for phase in 0..PHASES {
-        let mut m = serving(&r.image, &bytecode);
-        card.booting(&mut m);
-        running(&mut m, card);
-        until(&mut m, 60_000, "the loop counted", |m| said(m).len() >= 2);
-        turns = said(&m)[1] as f64;
-        wait(&mut m, phase * 5);
+        counted.run_until_ms(at + phase * 5);
+        let mut m = counted
+            .snapshot()
+            .resume_serving(answering(metal::boot_response(&bytecode)));
         m.soc.board.rfid.tags.push(Tag::new(UID));
         let at = timeline(&mut m, 5000, &[&signalled], |_, _| {});
         runs.push(vec![at[0].expect("the nose lit") as f64]);
