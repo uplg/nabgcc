@@ -439,13 +439,17 @@ fn registers_at_reset() -> Registers {
 }
 
 /// A register's address, multiplied by an odd constant: enough to spread
-/// the addresses, all different, over the buckets.
+/// the addresses, all different, over the buckets. The map picks a
+/// bucket by the hash's low bits, which in the product only depend on
+/// the address's low bits (two of them zero in every word's address):
+/// the halves are swapped, the bucket picked by the product's high
+/// bits, where every bit of the address went.
 #[derive(Default)]
 struct AddressHash(u64);
 
 impl Hasher for AddressHash {
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(32)
     }
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
