@@ -380,10 +380,11 @@ struct SaQuery {
 const SA_QUERY_RETRY_MS: u32 = 206;
 const SA_QUERY_MAX_MS: u32 = 1024;
 const SA_QUERY_QUIET_MS: u32 = 10_000;
-/// The same for the query a first WPA3 link proves itself with (see
-/// `Station::sae_proven`): an access point that missed message 4 holds
-/// no key until it has sent message 3 again, a second later.
-const SAE_PROOF_MS: u32 = 3 * SA_QUERY_MAX_MS;
+/// How long a WPA3 link must have been up, with nothing from the
+/// access point opened under its pairwise key, to count as one that
+/// never held (see `Station::sae_proven`): the boot bytecode asks for
+/// an address every three seconds, and joins again after twenty.
+const SAE_PROOF_MS: u32 = 10_000;
 
 /// Ticks (200 ms) of a running link without a frame from the access
 /// point, about ten of its beacons, before it is asked whether it is
@@ -449,9 +450,8 @@ enum SaeOutcome {
 /// dot11RSNASAESync).
 const SAE_SYNC: u8 = 5;
 
-/// WPA3 attempts in a row that never proved their link (see
-/// `Station::sae_proven`) before a network that offers WPA2 as well is
-/// joined with it.
+/// WPA3 links in a row that never held (see `Station::sae_proven`)
+/// before a network that offers WPA2 as well is joined with it.
 const SAE_TRIES: u8 = 3;
 
 #[derive(Clone)]
@@ -545,17 +545,23 @@ pub struct Station {
     pn_unreported: bool,
     /// The cached key led to a checked message 3.
     pmksa_proven: bool,
-    /// A WPA3 link has worked since the start: the access point answered
-    /// an SA Query under the keys, so frames this firmware protects
-    /// itself go through the stick both ways. Until one has, each WPA3
-    /// link asks as soon as it is up, the attempts that got no answer
-    /// are counted (`sae_unproven`), and after [`SAE_TRIES`] of them a
+    /// A WPA3 link has worked since the start: a data frame from the
+    /// access point to this station was opened under the pairwise key
+    /// (an address handed out, an answer to anything it sent), so the
+    /// frames this firmware protects itself pass through the stick.
+    /// Until one has, a WPA3 link that came up (`sae_up`: when) and is
+    /// joined anew [`SAE_PROOF_MS`] later or more, having opened none,
+    /// is counted (`sae_unproven`), and after [`SAE_TRIES`] of them a
     /// network that offers WPA2 too is joined with it, the stick
     /// encrypting as it does under the C firmware: a stick that will
     /// not carry what it has no key for leaves a rabbit on WPA2, not
-    /// one off its network. Once a link has worked, nothing falls back.
+    /// one off its network. Only a link that came up counts: before
+    /// its keys, an attempt is ended by anyone's frame in clear, and
+    /// three of those must not be a way down to WPA2. Once a link has
+    /// worked, nothing falls back.
     sae_proven: bool,
     sae_unproven: u8,
+    sae_up: Option<u32>,
     sa_query: SaQuery,
     /// Ticks of the running link since the access point was last heard
     /// (see [`LOSS_TICKS`]).
@@ -788,6 +794,7 @@ impl Station {
             pmksa_proven: false,
             sae_proven: false,
             sae_unproven: 0,
+            sae_up: None,
             sa_query: SaQuery {
                 ids: [[0; 2]; 5],
                 sent: 0,
@@ -1211,8 +1218,11 @@ impl Station {
         if self.mode != Mode::Managed {
             return;
         }
-        // The last attempt was WPA3's, and no WPA3 link has worked yet.
-        if self.is_wpa3() && !self.sae_proven {
+        // The last WPA3 link stayed up long enough, and brought nothing.
+        if let Some(up) = self.sae_up.take()
+            && !self.sae_proven
+            && link.millis().wrapping_sub(up) >= SAE_PROOF_MS
+        {
             self.sae_unproven = self.sae_unproven.saturating_add(1);
             if self.sae_unproven == SAE_TRIES {
                 link.note(b"wifi: WPA3 never held, WPA2 where offered\n");
@@ -1636,13 +1646,7 @@ impl Station {
             let now = link.millis();
             if self.state != State::Run {
                 self.sa_query.sent = 0;
-            } else if now.wrapping_sub(self.sa_query.start)
-                >= if self.sae_proven {
-                    SA_QUERY_MAX_MS
-                } else {
-                    SAE_PROOF_MS
-                }
-            {
+            } else if now.wrapping_sub(self.sa_query.start) >= SA_QUERY_MAX_MS {
                 // No answer under the keys: the access point no longer
                 // holds the association. Join again.
                 self.sa_query.sent = 0;
@@ -1936,14 +1940,6 @@ impl Station {
                 if self.sa_query.ids[..self.sa_query.sent as usize].contains(&[a, b]) =>
             {
                 self.sa_query.sent = 0;
-                if !self.sae_proven {
-                    // The link's own question, not one a
-                    // deauthentication raised: the next of those is
-                    // looked into at once.
-                    self.sa_query.last = None;
-                }
-                self.sae_proven = true;
-                self.sae_unproven = 0;
             }
             _ => {}
         }
@@ -2154,7 +2150,12 @@ impl Station {
             if !self.fresh(group, key_id, pn, false) {
                 return None;
             }
-            self.ap_keyed |= !group;
+            if !group {
+                // Under the pairwise key, in software: WPA3 holds.
+                self.ap_keyed = true;
+                self.sae_proven = true;
+                self.sae_unproven = 0;
+            }
             len = n;
             decrypted = true;
         } else if decrypted
@@ -2642,11 +2643,8 @@ impl Station {
         self.state = State::Run;
         self.install_group_keys(link, plain, Self::key_rsc(f));
         self.keys = KeyState::Run;
-        if self.is_wpa3() && !self.sae_proven {
-            // The first WPA3 link since the start: have the access
-            // point show that protected frames pass both ways. Without
-            // an answer the link is given up within a second (`poll`).
-            self.start_sa_query(link);
+        if self.is_wpa3() && self.sae_up.is_none() {
+            self.sae_up = Some(link.millis());
         }
     }
 
