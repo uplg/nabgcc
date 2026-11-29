@@ -635,4 +635,26 @@ mod tests {
         off.element[63] ^= 1;
         assert_eq!(s.process_commit(&off), Err(SaeError::BadElement));
     }
+
+    /// A commit cut anywhere, or of another group, is no commit: none
+    /// of it is read.
+    #[test]
+    fn a_commit_cut_short_or_of_another_group_is_refused() {
+        let own = Session::new(Point::generator(), &[7; 32], &[9; 32]);
+        let whole = own.commit().to_bytes();
+        assert!(Commit::from_bytes(&whole).is_some());
+        for n in 0..COMMIT_LEN {
+            assert!(Commit::from_bytes(&whole[..n]).is_none(), "{n} bytes");
+        }
+        // Longer is fine (a token, elements, may follow).
+        let mut longer = whole.to_vec();
+        longer.extend([0; 40]);
+        assert_eq!(Commit::from_bytes(&longer), Commit::from_bytes(&whole));
+        for group in [0u16, 18, 20, 19 << 8] {
+            let mut other = whole;
+            other[..2].copy_from_slice(&group.to_le_bytes());
+            assert!(Commit::from_bytes(&other).is_none(), "group {group}");
+            assert!(Commit::from_bytes(&other[..2]).is_none());
+        }
+    }
 }

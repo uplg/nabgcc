@@ -4532,4 +4532,206 @@ mod tests {
             assert_eq!(got.is_some(), up, "TKIP {pn:#x}");
         }
     }
+
+    // ---- frames cut short, from anyone: dropped, nothing read past them --
+
+    /// An EAPOL-Key frame that says it is longer than what arrived.
+    #[test]
+    fn an_eapol_frame_longer_than_what_arrived_is_dropped() {
+        for declared in [96u16, 100, 500, u16::MAX - 4, u16::MAX] {
+            let mut s = running(WPA2);
+            let e = raw_key(declared, 0x038A, 1, 0);
+            let mut air = Air::default();
+            assert_eq!(input(&mut s, &mut air, &eapol_frame(&e), false), None);
+            assert_eq!(s.state, State::Run);
+            assert!(air.sent.is_empty(), "declared {declared}");
+        }
+        // And one cut anywhere before the end of its fixed fields,
+        // whatever its length field says.
+        let whole = raw_key(95, 0x038A, 1, 0);
+        for n in 0..whole.len() {
+            let mut s = running(WPA2);
+            let mut air = Air::default();
+            let got = input(&mut s, &mut air, &eapol_frame(&whole[..n]), false);
+            assert_eq!((got, s.state), (None, State::Run), "{n} bytes");
+            assert!(air.sent.is_empty(), "{n} bytes");
+        }
+    }
+
+    /// A beacon or probe response, heard in a scan, whose elements are
+    /// empty, too long, or cut: each read only as far as it goes.
+    #[test]
+    fn a_beacon_with_elements_cut_short_is_read_as_far_as_it_goes() {
+        let fixed = [0u8; 12];
+        let beacon = |elements: &[u8]| {
+            let mut body = fixed.to_vec();
+            body.extend_from_slice(elements);
+            frame([0x80, 0], &BROADCAST, &AP, &AP, &body)
+        };
+        let mut s = Station::new();
+        // Shorter than its fixed fields: nothing to tell.
+        for n in 0..12 {
+            let f = frame([0x80, 0], &BROADCAST, &AP, &AP, &fixed[..n]);
+            assert!(s.heard(&f, -50).is_none(), "{n} bytes");
+        }
+        // A name longer than a name can be is no name.
+        for n in [33usize, 34, 200] {
+            let mut e = std::vec![0, n as u8];
+            e.extend(std::iter::repeat_n(b'x', n));
+            let r = s.heard(&beacon(&e), -50).unwrap();
+            assert_eq!(r.ssid_len, 0, "a name of {n} bytes");
+        }
+        let r = s.heard(&beacon(&[0, 32, b'x']), -50).unwrap();
+        assert_eq!(r.ssid_len, 0, "a name cut short");
+        // Empty where a byte is read: the channel, the RSN extension.
+        let r = s.heard(&beacon(&[3, 0, 244, 0, 0, 3, b'a', b'b', b'c']), -50);
+        let r = r.unwrap();
+        assert_eq!((r.channel, r.ssid_len), (0, 3));
+        // Vendor elements of every length short of WPA's, and one of
+        // another vendor as long as WPA's: none is WPA's.
+        for n in 0..=5 {
+            let mut e = std::vec![221, n];
+            e.extend_from_slice(&[0x00, 0x50, 0xF2, 0x01, 0x01][..n as usize]);
+            let r = s.heard(&beacon(&e), -50).unwrap();
+            assert_eq!(r.encryption, CRYPT_NONE, "{n} bytes");
+        }
+        let other = [221, 6, 0x00, 0x50, 0xF2, 0x02, 1, 0];
+        assert_eq!(
+            s.heard(&beacon(&other), -50).unwrap().encryption,
+            CRYPT_NONE
+        );
+        assert!(s.offers.iter().all(|o| o.wpa.is_none() && o.rsn.is_none()));
+        // An RSN element cut anywhere: seen, and not understood.
+        let rsn = AP_RSN;
+        for n in 0..rsn.len() - 2 {
+            let mut e = std::vec![48, n as u8];
+            e.extend_from_slice(&rsn[2..2 + n]);
+            let r = s.heard(&beacon(&e), -50).unwrap();
+            if n < 18 {
+                assert_eq!(r.encryption, CRYPT_UNSUPPORTED, "{n} bytes");
+            }
+        }
+    }
+
+    /// A refusal "come back later" whose time element is empty, short
+    /// or of another kind is a refusal; so is one behind an empty
+    /// element.
+    #[test]
+    fn a_comeback_element_cut_short_is_a_refusal() {
+        let cases: [&[u8]; 7] = [
+            &[],
+            &[56],
+            &[56, 0],
+            &[56, 4, 3, 1, 0, 0],
+            &[56, 5, 4, 1, 0, 0, 0],
+            &[1, 0, 56, 5, 2, 1, 0, 0, 0],
+            &[56, 5, 3, 1, 0],
+        ];
+        for elements in cases {
+            let mut s = running(Security::Sae { h2e: false });
+            s.state = State::Assoc;
+            let mut f = frame([0x10, 0], &OWN, &AP, &AP, &[0x01, 0, 30, 0, 1, 0xC0]);
+            f.extend_from_slice(elements);
+            let mut air = Air::default();
+            input(&mut s, &mut air, &f, false);
+            assert_eq!(s.state, State::Idle, "{elements:?}");
+            assert!(s.retry_assoc_at.is_none());
+        }
+        // Behind an empty element, a whole one is still found.
+        let mut s = running(Security::Sae { h2e: false });
+        s.state = State::Assoc;
+        let mut f = frame([0x10, 0], &OWN, &AP, &AP, &[0x01, 0, 30, 0, 1, 0xC0]);
+        f.extend_from_slice(&[1, 0, 56, 5, 3, 100, 0, 0, 0]);
+        input(&mut s, &mut Air::default(), &f, false);
+        assert!(s.state == State::Assoc && s.retry_assoc_at.is_some());
+    }
+
+    /// A station that has sent its commit to `AP`, hashing to the curve
+    /// or not, and waits for the answer.
+    fn committed(h2e: bool) -> (Station, Air) {
+        let mut s = Station::new();
+        s.offers[0] = Offer {
+            bssid: AP,
+            rsn: rsn_suites(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0]),
+            h2e,
+            ..Offer::default()
+        };
+        let mut air = Air::default();
+        joins(&mut s, &mut air, CRYPT_WPA2 | 0x0A, b"carotte-violette");
+        for _ in 0..100_000 {
+            if s.sae.is_some() {
+                break;
+            }
+            s.poll(&mut air);
+        }
+        assert!(s.sae.is_some() && s.state == State::Auth);
+        assert_eq!(air.sent.len(), 1, "the commit");
+        (s, air)
+    }
+
+    /// The access point's "send it again with this token" (status 76),
+    /// group 19, then `rest`.
+    fn token_request(rest: &[u8]) -> Vec<u8> {
+        let mut body = std::vec![3, 0, 1, 0, 76, 0, 19, 0];
+        body.extend_from_slice(rest);
+        frame([0xB0, 0], &OWN, &AP, &AP, &body)
+    }
+
+    /// The anti-clogging token an access point under load asks to see
+    /// again: in a container element when hashing to the curve, which
+    /// anyone can send cut short, empty or lying about its length.
+    #[test]
+    fn a_token_request_cut_short_is_dropped_and_a_whole_one_answered() {
+        let cut: [&[u8]; 7] = [
+            &[],
+            &[255],
+            &[255, 0],
+            &[255, 0, 93],
+            &[255, 5, 93, 1, 2],
+            &[255, 255, 93, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            &[255, 3, 92, 0xAA, 0xBB],
+        ];
+        for rest in cut {
+            let (mut s, mut air) = committed(true);
+            input(&mut s, &mut air, &token_request(rest), false);
+            assert_eq!(air.sent.len(), 1, "answered {rest:?}");
+            assert_eq!(s.state, State::Auth);
+        }
+        // Whole: the commit again, the token behind it as it came.
+        let (mut s, mut air) = committed(true);
+        input(
+            &mut s,
+            &mut air,
+            &token_request(&[255, 3, 93, 0xAA, 0xBB]),
+            false,
+        );
+        assert_eq!(air.sent.len(), 2);
+        let (first, again) = (air.sent[0].clone(), air.sent[1].clone());
+        assert_eq!(again[..first.len()][24..], first[24..]);
+        assert_eq!(again[first.len()..], [255, 3, 93, 0xAA, 0xBB]);
+        // An empty token is one too; a long one is cut to what is kept.
+        input(&mut s, &mut air, &token_request(&[255, 1, 93]), false);
+        assert_eq!(air.sent[2].len(), first.len());
+        let mut long = std::vec![255, 101, 93];
+        long.extend([0x5A; 100]);
+        input(&mut s, &mut air, &token_request(&long), false);
+        assert_eq!(air.sent[3].len(), first.len() + 3 + 64);
+
+        // By hunting and pecking the token follows the group, bare.
+        let (mut s, mut air) = committed(false);
+        input(&mut s, &mut air, &token_request(&[1, 2, 3]), false);
+        let (first, again) = (air.sent[0].clone(), air.sent[1].clone());
+        assert_eq!(again[24..32], first[24..32]);
+        assert_eq!(again[32..35], [1, 2, 3]);
+        assert_eq!(again[35..], first[32..]);
+        // Cut before the group: the commit again, no token.
+        let mut f = token_request(&[]);
+        f.truncate(30);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(air.sent[2].len(), first.len());
+        // Once our confirm has gone, no token is asked any more.
+        s.sae.as_mut().unwrap().confirmed = true;
+        input(&mut s, &mut air, &token_request(&[1, 2, 3]), false);
+        assert_eq!(s.state, State::Idle, "a refusal by then");
+    }
 }

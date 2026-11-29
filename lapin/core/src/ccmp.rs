@@ -204,6 +204,70 @@ mod tests {
         );
     }
 
+    /// A frame too short for what protection adds is not opened, and
+    /// nothing is read past its end: data, management, and a broadcast
+    /// management frame too short for its integrity element.
+    #[test]
+    fn frames_too_short_to_be_protected_are_refused() {
+        let tk = [0x11; 16];
+        for fc0 in [0x08u8, 0xC0, 0xD0] {
+            let plain = [&[fc0, 0x02][..], &[0x22; 22], &[7, 0]].concat();
+            let whole = protected(&tk, 9, &plain);
+            assert_eq!(header(&whole), Some((9, 0)));
+            for n in 24..whole.len() {
+                let mut f = whole[..n].to_vec();
+                assert!(unprotect(&tk, &mut f).is_none(), "{fc0:#x}, {n} bytes");
+                if n < 24 + OVERHEAD {
+                    assert!(header(&f).is_none(), "{fc0:#x}, {n} bytes");
+                }
+            }
+            let mut f = whole.clone();
+            assert!(unprotect(&tk, &mut f).is_some());
+            // A frame with nothing in it but its protection is whole.
+            let mut empty = protected(&tk, 3, &plain[..24]);
+            assert_eq!(empty.len(), 24 + OVERHEAD);
+            assert_eq!(unprotect(&tk, &mut empty), Some((24, 3)));
+            // Without the protected bit, or the extended IV's, no header.
+            let mut f = whole.clone();
+            f[1] &= !0x40;
+            assert!(header(&f).is_none());
+            let mut f = whole.clone();
+            f[27] &= !0x20;
+            assert!(header(&f).is_none());
+        }
+        let igtk = [0x33; 16];
+        let mut signed = [&[0xC0, 0][..], &[0x44; 22], &[3, 0, 76, 16, 4, 0]].concat();
+        signed.extend_from_slice(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mic = bip_mic(&igtk, &signed);
+        let n = signed.len();
+        signed[n - 8..].copy_from_slice(&mic);
+        assert_eq!(bip_check(&igtk, &signed), Some((4, 9)));
+        // The same frame without its reason code is the shortest one.
+        let mut least = signed.clone();
+        least.drain(24..26);
+        let mic = bip_mic(&igtk, &least);
+        let n = least.len();
+        least[n - 8..].copy_from_slice(&mic);
+        assert_eq!((n, bip_check(&igtk, &least)), (24 + 18, Some((4, 9))));
+        for n in 24..signed.len() {
+            assert!(bip_check(&igtk, &signed[..n]).is_none(), "{n} bytes");
+            // Too short, with what looks like the element's start where
+            // one would begin (in the addresses, then): still refused,
+            // with nothing signed to check.
+            let mut f = signed[..n].to_vec();
+            f[n - 18..n - 16].copy_from_slice(&[76, 16]);
+            if n < 24 + 18 {
+                assert!(bip_check(&igtk, &f).is_none(), "{n} bytes, an element");
+            }
+        }
+        // Protected, or its element of another kind or length: not BIP's.
+        for (at, to) in [(1usize, 0x40u8), (n + 2 - 18, 77), (n + 2 - 17, 15)] {
+            let mut f = signed.clone();
+            f[at] = to;
+            assert!(bip_check(&igtk, &f).is_none(), "byte {at}");
+        }
+    }
+
     /// Every byte counts in a comparison of codes: two that differ,
     /// even by the same bits, do not cancel out.
     #[test]

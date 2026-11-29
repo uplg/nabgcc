@@ -26,6 +26,8 @@ pub struct Board {
     pub writes: Vec<u8>,
     /// The codec no longer raises DREQ.
     pub stuck: bool,
+    /// Every image handed to the flash.
+    pub flashed: Vec<Vec<u8>>,
 }
 
 /// How the board stops the machine when it resets.
@@ -93,8 +95,10 @@ impl Host for Board {
         data.fill(0xFF);
     }
     fn settings_write(&mut self, _: u32, _: &[u8]) {}
-    fn flash_firmware(&mut self, _: &[u8]) {
-        self.reboot()
+    fn flash_firmware(&mut self, image: &[u8]) {
+        // Kept for the test to look at; a firmware that takes the image
+        // never comes back, one that refuses it does.
+        self.flashed.push(image.to_vec());
     }
     fn reboot(&mut self) -> ! {
         std::panic::panic_any(Reset)
