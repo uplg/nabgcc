@@ -26,7 +26,7 @@ point, on the host.
 board up, starts the USB host and the Wi-Fi stick, then runs the boot
 bytecode (the one the r3 release carries, `fw/src/boot.bc`) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 115.9 KB of the 124 KB, rescue core included, the
+firmware's drivers and its 802.11 station. 115.8 KB of the 124 KB, rescue core included, the
 boot bytecode's 27.6 KB included.
 
 It passes the emulator's acceptance tests, the ones written for the C
@@ -46,11 +46,12 @@ frames, CCMP done in software (the stick may hold no key on such a
 link), BIP on broadcast deauthentications, SA Query answered, and the
 wait an access point asks for after a restart. Coming back to the same
 network it reuses the key of the last exchange (PMKSA caching), and
-falls back to the full exchange if the access point forgot it. The
-first WPA3 link of a start proves itself by an SA Query the access
-point answers under the keys; three attempts that get no answer, and a
-network that offers WPA2 too is joined with WPA2 until the next start
-(no real stick has carried a WPA3 link yet: `docs/first-flash.md`).
+falls back to the full exchange if the access point forgot it. Until
+a WPA3 link has held since the start (a data frame from the access
+point opened under its key), three links in a row that come up, stay
+ten seconds and bring nothing, and a network that offers WPA2 too is
+joined with WPA2 until the next start (no real stick has carried a
+WPA3 link yet: `docs/first-flash.md`).
 
 On every kind of network it also takes a new pairwise key on a running
 link (the access point's periodic rekey), which the C firmware ignored

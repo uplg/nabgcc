@@ -213,16 +213,24 @@ read on the console (115200 baud) or to watch:
 - **WPA3 on the real stick.** On a WPA3 link the stick holds no key
   and the firmware protects the frames itself: the stick must send a
   frame handed over already protected as it is, and hand up, as they
-  came, the protected frames it has no key for, management frames
-  included. No real RT2573 has done it under this firmware. A first
-  WPA3 link therefore asks the access point a question under the keys
-  (an SA Query) as soon as it is up; three attempts without an answer
-  and a network that offers WPA2 as well (Léonard's does) is joined
-  with it, the stick encrypting as under r3
+  came, the protected frames it has no key for. No real RT2573 has
+  done it under this firmware. A WPA3 link holds once a data frame
+  from the access point to the rabbit has been opened under its key
+  (the address it is handed, an answer to anything it sent). Until one
+  has, since the start: a WPA3 link that came up, stayed up ten
+  seconds or more and brought none counts when the bytecode joins
+  again (it does every twenty seconds without an address), and after
+  three of them a network that offers WPA2 as well (Léonard's does) is
+  joined with it, the stick encrypting as under r3
   (`station::wpa3_that_never_holds_gives_way_to_wpa2_where_offered`).
-  The console says which: `wifi: WPA3 never held, WPA2 where offered`,
-  about a minute after the start, or nothing. Once a WPA3 link has
-  answered, nothing falls back until the next start.
+  The console says so, about a minute after the start: `wifi: WPA3
+  never held, WPA2 where offered`; nothing if WPA3 holds. Only links
+  that came up count: an attempt ended before its keys, which anyone's
+  frame in clear can do, does not
+  (`station::attempts_that_never_came_up_do_not_bring_wpa3_down`), so
+  the line does say something about the stick (or about someone
+  jamming the link three times over). Once a WPA3 link has held,
+  nothing falls back until the next start.
 - **A phone on an open 802.11b network with no internet**: some phones
   leave such a network, or send the page's request over their mobile
   data. Turn the phone's mobile data off before joining
@@ -250,7 +258,10 @@ read on the console (115200 baud) or to watch:
 ## The procedure
 
 1. Léonard's go, then Garen on mains power, on a stable supply, its
-   network up, clapier reachable.
+   network up, clapier reachable. Check that the head button works
+   (under r3, any press garenne reacts to): the rescue network writes
+   an image only at a press of it, and the core's own way in is a
+   gesture on it.
 2. `cd lapin && ./build.sh`: it makes `target/lapin-full.bin` and
    prints how much of the flash it leaves free. Run
    `tools/emu/tests/first_flash.rs` on that build, with the garenne

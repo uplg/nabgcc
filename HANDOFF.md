@@ -187,12 +187,12 @@ Open:
 
 ## Things worth knowing before continuing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 115.9
-KB (118 712 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
+**Flash budget.** 124 KB below the settings sector. lapin takes 115.8
+KB (118 552 bytes, lapin-full.bin), the boot bytecode's 27.6 KB
 included, packed to 16 KB (`lapin/core/src/lz.rs`, unpacked into the
 machine's memory at every start: that compression stays, it saves the
-flash itself), and the rescue core's 20 KB (19 916 bytes used of its
-20 472): 8 264 bytes left. The first flash no longer bounds the
+flash itself), and the rescue core's 20 KB (20 012 bytes used of its
+20 472): 8 424 bytes left. The first flash no longer bounds the
 application: r3 writes the core's five sectors whatever the
 application's size, and the core writes the rest. The curve and the
 machine are built at opt-level 2 for speed (about 7 KB between them).
@@ -293,7 +293,9 @@ mode does not count), the core raises an open network
 "Nabaztag-secours-XXXX" (192.168.0.1, DHCP) with a page to send it
 `lapin-full.bin` from a phone, which it writes at a press of the
 rabbit's button within the minute (the network is open: an image
-alone, from whoever is in range, is not enough); with an application
+alone, from whoever is in range, is not enough; the press is timed
+against the contacts' bounce, and an image not pressed for is not
+taken for r3's at a restart: its first word is cleared); with an application
 in place it gives it another try after ten minutes without a request,
 or at once from the page. The button held 20 seconds from power-on
 (setup takes 2, the factory test 8) asks a running application for the
@@ -339,11 +341,13 @@ SAE is reported as WPA2, and the station uses SAE when the settings
 hold the passphrase (the setup page stores it next to the derived key).
 The stick cannot protect management frames, so on a WPA3 link it holds
 no key and the firmware does CCMP itself. No real stick has done that
-yet: the first WPA3 link of a start asks the access point an SA Query
-under the keys, and after three attempts without an answer a network
-that offers WPA2 too is joined with WPA2 until the next start
-(`sae_proven`, `core/src/wifi.rs`); once a link has answered, nothing
-falls back. On the emulated ARM7 a join
+yet: until a WPA3 link has held since the start (a data frame from the
+access point opened under its key), a link that came up, stayed ten
+seconds and brought none counts when the bytecode joins again, and
+after three a network that offers WPA2 too is joined with WPA2 until
+the next start (`sae_proven`, `core/src/wifi.rs`). Attempts ended
+before their keys do not count (anyone's frame in clear ends one);
+once a link has held, nothing falls back. On the emulated ARM7 a join
 takes 2.0 s after the scan; after a power cut the access point's SA
 Query is waited out (status 30) and the rabbit is back in 9 s.
 
