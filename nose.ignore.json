@@ -26,7 +26,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "7c7cda12ab11bec6",
+      "family_id": "0c21ae62f82bfa62",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },
@@ -51,7 +51,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "d9873725e0042193",
+      "family_id": "b3d2b270a643d54d",
       "reason": "The firmware's RSN element against the one a WPA3 test forges by hand; no shared whole line.",
       "owner": "lapin"
     },
@@ -371,7 +371,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "aad3b3f158491150",
+      "family_id": "be9c18e62f8c0d40",
       "reason": "Two tests of the station that share an SA Query request's bytes and a loop over forged frames: three lines, nothing to extract.",
       "owner": "lapin"
     },

@@ -429,22 +429,88 @@ mod rescue_network {
         assert!(again.contains("Lapin en secours"), "{again}");
     }
 
+    /// A rabbit without an application, its button held since before
+    /// the image a phone sent it was checked.
+    fn sent_with_the_button_held(image: &[u8]) -> Machine {
+        let mut m = rescued(image);
+        m.soc.board.button = true;
+        let answer = page(&mut m, 60_000, |v| v.post("/flash", image));
+        assert!(answer.contains("200 OK"), "{answer}");
+        m
+    }
+
     /// The press comes after the image: a button held since before it
     /// arrived (a book on the rabbit's head) writes nothing until it is
     /// let go and pressed again.
     #[test]
     fn a_button_held_since_before_the_image_writes_nothing() {
         let Some(image) = lapin() else { return };
-        let mut m = rescued(&image);
-        m.soc.board.button = true;
-        let answer = page(&mut m, 60_000, |v| v.post("/flash", &image));
-        assert!(answer.contains("200 OK"), "{answer}");
+        let mut m = sent_with_the_button_held(&image);
         wait(&mut m, 5000);
         assert!(!restarted(&m), "written by a button held all along");
         m.soc.board.button = false;
         wait(&mut m, 500);
         press(&mut m, 200, 0);
         until(&mut m, 5000, "the image written", restarted);
+    }
+
+    /// A button let go is not a button pressed: its contacts bounce on
+    /// the way up, and each bounce read as "up, then down" wrote the
+    /// image at the release of a button held since before it came
+    /// (found by review; the press was not timed as the gesture is).
+    #[test]
+    fn a_button_let_go_with_a_bounce_writes_nothing() {
+        let Some(image) = lapin() else { return };
+        let mut m = sent_with_the_button_held(&image);
+        // Let go: up and down a few milliseconds each, then up.
+        for (down, ms) in [
+            (false, 3),
+            (true, 4),
+            (false, 2),
+            (true, 5),
+            (false, 1),
+            (true, 9),
+        ] {
+            m.soc.board.button = down;
+            wait(&mut m, ms);
+        }
+        m.soc.board.button = false;
+        wait(&mut m, 5000);
+        assert!(!restarted(&m), "written by a bounce");
+        press(&mut m, 200, 0);
+        until(&mut m, 5000, "the image written", restarted);
+    }
+
+    /// An image waiting for its press, or dropped for want of one, is
+    /// still in the external RAM when the core restarts by its watchdog,
+    /// which keeps that RAM: the core took it for the image the C
+    /// firmware leaves at the first flash, and wrote it unasked (found
+    /// by review). Its first word is cleared once it is checked.
+    #[test]
+    fn an_image_nobody_pressed_for_is_not_written_at_a_restart() {
+        let Some(image) = lapin() else { return };
+        for dropped in [false, true] {
+            let mut m = holding_an_image(&image);
+            if dropped {
+                until(&mut m, 70_000, "the image dropped", |m| {
+                    m.console().contains("secours: no press, image dropped")
+                });
+            }
+            // A restart that keeps the RAM, as the watchdog's.
+            m.soc.reset();
+            m.cpu.reset();
+            until(&mut m, 30_000, "the rescue network again", |m| {
+                m.console().matches("secours: network up").count() == 2
+            });
+            let c = m.console();
+            assert!(!c.contains("image found in RAM"), "dropped: {dropped}\n{c}");
+            assert!(
+                m.soc.flash[RESCUE..RESCUE + 4096]
+                    .iter()
+                    .all(|b| *b == 0xFF),
+                "written, dropped: {dropped}"
+            );
+        }
     }
 
     /// The rescue core's own way in: the button held when the power

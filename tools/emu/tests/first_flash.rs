@@ -238,6 +238,28 @@ fn r3_writes_the_rescue_core_alone_and_the_core_writes_the_application() {
 /// RAM, which the bite left as it was, and writes the application. So
 /// the core first is a margin, not a condition: r3 given the whole
 /// image ends on lapin all the same.
+/// The button busy at the first start (the rescue core's own gesture,
+/// made then) does not lose the image r3 left: it is still installed.
+/// The gesture skipped the installation, and the rescue network's
+/// buffers then went over the image (found by review).
+#[test]
+fn the_cores_gesture_at_the_first_start_still_installs_the_image() {
+    let Some(full) = lapin() else { return };
+    let mut m = served(&migrating(&full));
+    r3s_write(&mut m);
+    // The core starts: held, let go, pressed again.
+    for (down, ms) in [(true, 300), (false, 200), (true, 200)] {
+        m.soc.board.button = down;
+        m.run_until_ms(m.soc.millis() + ms);
+    }
+    m.soc.board.button = false;
+    let said = m.soc.uart_tx.len();
+    let after = comes_back(&mut m, said);
+    assert!(m.console().contains("secours: image found in RAM"));
+    assert_eq!(after, After::Lapin);
+    assert_eq!(m.soc.flash[..full.len()], full[..], "lapin-full.bin");
+}
+
 #[test]
 fn r3_handed_the_whole_image_ends_on_lapin_even_when_bitten() {
     let Some(full) = lapin() else { return };

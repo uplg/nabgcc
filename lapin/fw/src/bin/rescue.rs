@@ -118,6 +118,9 @@ extern "C" fn main() -> ! {
     // The pins at rest (amplifier off, codec in reset, ears still) as
     // the C sets them early, before the time the check below takes.
     board::init();
+    // As counted, whatever the button says below: the first start
+    // after the C firmware wrote this core takes the image it left.
+    let counted = failed;
     let failed = if asked_by_hand() { boot::ASKED } else { failed };
     let app = boot::installed_app();
     if let Some(entry) = app.filter(|_| failed < MAX_FAILED_BOOTS) {
@@ -126,7 +129,7 @@ extern "C" fn main() -> ! {
         // scratch, as from a reset.
         unsafe { asm!("bx {0}", in(reg) entry, options(noreturn)) }
     }
-    if app.is_none() && failed < MAX_FAILED_BOOTS {
+    if app.is_none() && counted < MAX_FAILED_BOOTS {
         // The first start after the C firmware wrote this core: the
         // whole image it was sent, if it is still in the external RAM
         // (restarts once written). Before anything here uses that RAM.

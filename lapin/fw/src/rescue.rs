@@ -27,6 +27,8 @@ const IDLE_MS: u32 = 10 * 60 * 1000;
 const PRESS_MS: u32 = 60 * 1000;
 const RED: u32 = 0xFF0000;
 const BLUE: u32 = 0x0000FF;
+/// How long the button must stay as it is to count.
+const STEADY_MS: u32 = 30;
 
 const PAGE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
 <!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
@@ -141,11 +143,15 @@ pub struct Rescue {
     heard_at: u32,
     /// How much of the request was searched for the end of its headers.
     scanned: usize,
-    /// The button was seen up since the image was checked, then down:
-    /// the press that writes it comes after (not one held since
-    /// before), and is remembered until the answer is through.
+    /// The button was seen up since the image was checked, then down,
+    /// each for [`STEADY_MS`] (its contacts bounce: a button let go is
+    /// not one pressed): the press that writes the image comes after
+    /// it, not one held since before, and is remembered until the
+    /// answer is through. With how the button last was, and since when.
     button_up: bool,
     pressed: bool,
+    was_down: bool,
+    steady_since: u32,
     frame: [u8; 1600],
 }
 
@@ -218,6 +224,8 @@ impl Rescue {
             scanned: 0,
             button_up: false,
             pressed: false,
+            was_down: false,
+            steady_since: 0,
             frame: [0; 1600],
         }
     }
@@ -302,17 +310,22 @@ impl Rescue {
                 || (self.tcp == Tcp::Closing && self.ends.ours_acked)
                 || silent > 2000;
             if let After::Flash(_) = self.after {
-                // Since the image was checked (`serve`).
-                if timer::since(self.last_visit) > PRESS_MS {
-                    uart::write(b"secours: no press, image dropped\n");
-                    self.after = After::Nothing;
-                    self.tcp = Tcp::Listen;
-                    led::set_all(RED);
-                }
                 let down = board::button();
-                self.button_up |= !down;
-                self.pressed |= down && self.button_up;
+                if down != self.was_down {
+                    self.was_down = down;
+                    self.steady_since = timer::millis();
+                } else if timer::since(self.steady_since) >= STEADY_MS {
+                    self.button_up |= !down;
+                    self.pressed |= down && self.button_up;
+                }
                 if !self.pressed {
+                    // Since the image was checked (`serve`).
+                    if timer::since(self.last_visit) > PRESS_MS {
+                        uart::write(b"secours: no press, image dropped\n");
+                        self.after = After::Nothing;
+                        self.tcp = Tcp::Listen;
+                        led::set_all(RED);
+                    }
                     continue;
                 }
             }
@@ -725,8 +738,20 @@ impl Rescue {
                     to[done..done + n].copy_from_slice(&from[..n]);
                     done += n;
                 }
-                self.button_up = false;
+                if whole {
+                    // Not to be taken, at a restart before the press or
+                    // after the image is dropped, for the image the C
+                    // firmware leaves at the first flash, which is
+                    // written unasked (`boot::image_in_ram`): its core's
+                    // first word goes, the application is all that is
+                    // written from here.
+                    b[..4].fill(0);
+                }
+                // Up now is up; held now must be let go first.
+                self.was_down = board::button();
+                self.button_up = !self.was_down;
                 self.pressed = false;
+                self.steady_since = timer::millis();
                 led::set_all(BLUE);
                 (FLASHING, After::Flash(length))
             } else {
