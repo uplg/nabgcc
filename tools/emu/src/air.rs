@@ -1502,6 +1502,18 @@ impl AccessPoint {
                     frame,
                 ),
                 Security::Psk { pairwise, .. } => {
+                    if !station.keys_installed {
+                        // The pairwise key goes in when message 4 comes
+                        // (hostapd sets it then): before, there is no
+                        // key to open a frame with, a message 4 sealed
+                        // under the new key included. All four messages
+                        // of a first handshake travel in clear.
+                        self.events.push(ApEvent::DecryptFailure {
+                            sta,
+                            error: crypto::CipherError::Icv,
+                        });
+                        return;
+                    }
                     let mic: [u8; 8] = station.ptk[56..64].try_into().unwrap();
                     crypto::unprotect(
                         &Key {
