@@ -31,7 +31,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "1c7571639ad04608",
+      "family_id": "ddb097e6b09b7546",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (P-256 arithmetic)",
       "owner": "lapin"
     },
@@ -368,6 +368,11 @@
     {
       "family_id": "d99f75777ce7c979",
       "reason": "At most one shared whole line: single statements or a matching token run; nothing to extract.",
+      "owner": "lapin"
+    },
+    {
+      "family_id": "aad3b3f158491150",
+      "reason": "Two tests of the station that share an SA Query request's bytes and a loop over forged frames: three lines, nothing to extract.",
       "owner": "lapin"
     },
     {

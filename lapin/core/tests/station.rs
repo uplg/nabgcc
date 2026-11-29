@@ -647,6 +647,33 @@ fn wpa3_notices_an_access_point_that_forgot_it() {
     talks_again(&mut w, &mut sta);
 }
 
+/// The access point's confirm is what proves it knows the password: one
+/// whose value does not check is not believed, whatever its status says
+/// (no test sent a wrong one: any confirm of status 0 could have passed
+/// for a proof, and the station gone on to associate).
+#[test]
+fn a_confirm_that_does_not_check_is_not_believed() {
+    let mut w = World::new(Security::wpa2(PASSPHRASE), Wpa3::Only);
+    // Someone on the air changes one bit of the confirm's value.
+    w.rewrite = Some(|f| {
+        if f[0] == 0xB0 && f.len() >= 64 && f[24..28] == [3, 0, 2, 0] {
+            f[40] ^= 1;
+        }
+    });
+    let mut sta = Station::new();
+    join_wpa3(&mut w, &mut sta);
+    assert_ne!(sta.net_state(), wifi::S_CONNECTED);
+    assert!(
+        !saw(&w, |e| matches!(e, ApEvent::Associated { .. })),
+        "associated on a confirm that does not check: {:?}",
+        w.ap().events
+    );
+    // Untouched, the same exchange goes through.
+    w.rewrite = None;
+    join_wpa3(&mut w, &mut sta);
+    assert_connected(&w, &sta);
+}
+
 /// Attempts to join with the passphrase, each given `ms`, until the
 /// link is up; whether each one was WPA3's.
 fn attempts(w: &mut World, sta: &mut Station, ms: u64) -> Vec<bool> {
@@ -659,6 +686,17 @@ fn attempts(w: &mut World, sta: &mut Station, ms: u64) -> Vec<bool> {
     wpa3
 }
 
+/// A network of that kind, a stick that sends nothing it is handed
+/// already protected, and what the attempts to join it were.
+fn on_a_stick_that_drops_protected(wpa3: Wpa3) -> (World, Station, Vec<bool>) {
+    let mut w = World::new(Security::wpa2(PASSPHRASE), wpa3);
+    w.drops_protected = true;
+    let mut sta = Station::new();
+    // Each attempt: the exchange, the handshake, the query's time.
+    let tried = attempts(&mut w, &mut sta, 6000);
+    (w, sta, tried)
+}
+
 /// No real stick has carried a WPA3 link yet: the firmware protects
 /// the frames itself and the stick, holding no key, must pass them as
 /// they are. With one that does not, the rabbit ran the password
@@ -667,11 +705,7 @@ fn attempts(w: &mut World, sta: &mut Station, ms: u64) -> Vec<bool> {
 /// the keys; three attempts without an answer, and WPA2 it is.
 #[test]
 fn wpa3_that_never_holds_gives_way_to_wpa2_where_offered() {
-    let mut w = World::new(Security::wpa2(PASSPHRASE), Wpa3::Transition);
-    w.drops_protected = true;
-    let mut sta = Station::new();
-    // Each attempt: the exchange, the handshake, the query's time.
-    let wpa3 = attempts(&mut w, &mut sta, 6000);
+    let (mut w, mut sta, wpa3) = on_a_stick_that_drops_protected(Wpa3::Transition);
     assert_eq!(wpa3[..3], [true; 3], "{wpa3:?}");
     assert!(wpa3[3..].iter().all(|w| !w), "{wpa3:?}");
     assert_connected(&w, &sta);
@@ -681,10 +715,7 @@ fn wpa3_that_never_holds_gives_way_to_wpa2_where_offered() {
 /// A network that offers WPA3 alone has nothing to give way to.
 #[test]
 fn wpa3_alone_is_never_given_up() {
-    let mut w = World::new(Security::wpa2(PASSPHRASE), Wpa3::Only);
-    w.drops_protected = true;
-    let mut sta = Station::new();
-    let wpa3 = attempts(&mut w, &mut sta, 6000);
+    let (_, _, wpa3) = on_a_stick_that_drops_protected(Wpa3::Only);
     assert_eq!(wpa3, [true; 10]);
 }
 

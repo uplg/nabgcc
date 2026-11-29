@@ -204,6 +204,21 @@ mod tests {
         );
     }
 
+    /// Every byte counts in a comparison of codes: two that differ,
+    /// even by the same bits, do not cancel out.
+    #[test]
+    fn codes_that_differ_anywhere_are_not_the_same() {
+        assert!(constant_eq(&[7, 9, 11], &[7, 9, 11]));
+        assert!(!constant_eq(&[1, 1], &[0, 0]));
+        assert!(!constant_eq(&[0x80, 0, 0x80, 0], &[0, 0, 0, 0]));
+        for at in 0..16 {
+            let mut other = [0x5Au8; 16];
+            other[at] ^= 1;
+            assert!(!constant_eq(&[0x5A; 16], &other), "byte {at}");
+        }
+        assert!(!constant_eq(&[1, 2, 3], &[1, 2]));
+    }
+
     /// IEEE 802.11-2012 M.9.1: BIP over a broadcast deauthentication.
     #[test]
     fn bip_vector() {

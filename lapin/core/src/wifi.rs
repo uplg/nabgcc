@@ -3302,14 +3302,28 @@ mod tests {
         decrypted: bool,
         pn: u64,
     ) -> Option<Delivery> {
+        let iv = pn as u32 & 0xFFFF | 0x2000_0000 | (f[4] as u32 & 1) << 30;
+        input_words(s, air, f, decrypted, iv, (pn >> 16) as u32)
+    }
+
+    /// A frame as the stick hands it up, with the two IV words of its
+    /// descriptor.
+    fn input_words(
+        s: &mut Station,
+        air: &mut Air,
+        f: &[u8],
+        decrypted: bool,
+        iv: u32,
+        eiv: u32,
+    ) -> Option<Delivery> {
         let mut buf = [0u8; 2400];
         buf[..f.len()].copy_from_slice(f);
         let rx = Rx {
             len: f.len(),
             rssi: -40,
             decrypted,
-            iv: pn as u32 & 0xFFFF | 0x2000_0000 | (f[4] as u32 & 1) << 30,
-            eiv: (pn >> 16) as u32,
+            iv,
+            eiv,
         };
         s.input(air, &mut buf, rx)
     }
@@ -4025,12 +4039,7 @@ mod tests {
     /// frame to leave.
     #[test]
     fn a_rekey_installs_its_key_once_message_4_has_left() {
-        let mut s = running(WPA2_TKIP);
-        s.ptk = [0x5C; 64];
-        let mut air = message_1(&mut s, 0x66, true);
-        let mut signer = s.clone();
-        signer.ptk = s.next_ptk.unwrap();
-        let msg3 = eapol_key(&signer, MSG3, 2, &[0x66; 32], &with_gtk(&AP_RSN));
+        let (mut s, mut air, msg3) = rekeying();
         air.calls.clear();
         input(&mut s, &mut air, &msg3, true);
         assert_eq!(air.calls.first(), Some(&'t'), "{:?}", air.calls);
@@ -4270,6 +4279,257 @@ mod tests {
                 s.rssi_sample(a);
             }
             assert_eq!(s.txrate, c(a), "{a}");
+        }
+    }
+
+    // ---- what mutation testing showed no test would notice ----------
+
+    /// A station on a running link that has answered message 1 of a
+    /// rekey, and the message 3 the access point then signs with the
+    /// new key.
+    fn rekeying() -> (Station, Air, Vec<u8>) {
+        let mut s = running(WPA2_TKIP);
+        s.ptk = [0x5C; 64];
+        let air = message_1(&mut s, 0x66, true);
+        let mut signer = s.clone();
+        signer.ptk = s.next_ptk.unwrap();
+        let msg3 = eapol_key(&signer, MSG3, 2, &[0x66; 32], &with_gtk(&AP_RSN));
+        (s, air, msg3)
+    }
+
+    /// Where an EAPOL-Key frame's integrity code starts in the 802.11
+    /// frame `eapol_key` builds.
+    const MIC_AT: usize = 24 + 8 + 81;
+
+    /// The integrity code of a handshake message could be anything: no
+    /// test sent one that did not check. A message 3 or a group message
+    /// with one bit of it off is not answered, and brings no key.
+    #[test]
+    fn a_handshake_message_whose_integrity_code_is_off_is_dropped() {
+        for byte in 0..16 {
+            let (mut s, mut air) = in_handshake();
+            air.sent.clear();
+            air.keys.clear();
+            let mut f = eapol_key(&s, MSG3, 2, &[0x77; 32], &with_gtk(&AP_RSN));
+            f[MIC_AT + byte] ^= 0x10;
+            input(&mut s, &mut air, &f, false);
+            assert!(air.sent.is_empty(), "answered, byte {byte}");
+            assert!(air.keys.is_empty(), "a key installed, byte {byte}");
+            assert_eq!((s.state, s.keys), (State::Eapol, KeyState::Msg3));
+            assert!(!s.replay_active);
+        }
+        let mut s = running(WPA2_TKIP);
+        s.ptk = [0x5C; 64];
+        let mut air = Air::default();
+        let mut f = group_message(&s, 1, &gtk_kde());
+        f[MIC_AT + 15] ^= 1;
+        input(&mut s, &mut air, &f, true);
+        assert!(air.sent.is_empty(), "answered");
+        assert!(air.keys.is_empty(), "a group key installed");
+        assert!(!s.replay_active);
+        // The same message as the access point signed it goes through.
+        let f = group_message(&s, 1, &gtk_kde());
+        input(&mut s, &mut air, &f, true);
+        assert_eq!((air.sent.len(), air.keys.len()), (1, 1));
+    }
+
+    /// The first message 4 leaves in clear, as message 3 came (the
+    /// access point installs its key on receiving it: all four messages
+    /// of a first handshake are unprotected); a rekey's message 4, and
+    /// the answer to a group message, leave under the key in use.
+    #[test]
+    fn handshake_answers_are_sealed_only_on_a_keyed_link() {
+        let (mut s, mut air) = in_handshake();
+        air.sent.clear();
+        message_3(&mut s, &mut air, 2, &with_gtk(&AP_RSN));
+        assert_eq!(air.sent.len(), 1, "message 4");
+        assert_eq!(air.sent[0][1] & 0x40, 0, "the first message 4 sealed");
+
+        // A rekey: message 3 comes sealed, message 4 goes sealed.
+        let (mut s, mut air, msg3) = rekeying();
+        air.sent.clear();
+        input(&mut s, &mut air, &msg3, true);
+        assert_eq!(air.sent.len(), 1, "message 4 of the rekey");
+        assert_ne!(air.sent[0][1] & 0x40, 0, "a rekey's message 4 in clear");
+
+        // A group message on the running link: its answer sealed.
+        let f = group_message(&s, 3, &gtk_kde());
+        air.sent.clear();
+        input(&mut s, &mut air, &f, true);
+        assert_eq!(air.sent.len(), 1, "the group message's answer");
+        assert_ne!(air.sent[0][1] & 0x40, 0, "a group answer in clear");
+    }
+
+    /// An association response is the answer to a request: on a running
+    /// link, or from another address, it changes nothing. (Unprotected,
+    /// anyone can send one: it would put the link back in its handshake
+    /// and forget the replay counter.)
+    #[test]
+    fn an_association_response_nobody_asked_for_changes_nothing() {
+        let accepted = [0x01, 0, 0, 0, 1, 0xC0];
+        let mut s = running(WPA2);
+        s.replay_active = true;
+        s.ap_keyed = true;
+        let mut air = Air::default();
+        let f = frame([0x10, 0], &OWN, &AP, &AP, &accepted);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!((s.state, s.keys), (State::Run, KeyState::Run));
+        assert!(s.replay_active && s.ap_keyed);
+
+        // Associating: one from someone else is not the answer, nor one
+        // cut before its status; the access point's is.
+        s.state = State::Assoc;
+        let other = [0x02, 0, 0, 0, 0, 0xB2];
+        let f = frame([0x10, 0], &OWN, &other, &AP, &accepted);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(s.state, State::Assoc);
+        let f = frame([0x10, 0], &OWN, &AP, &AP, &accepted[..5]);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(s.state, State::Assoc);
+        let f = frame([0x10, 0], &OWN, &AP, &AP, &accepted);
+        input(&mut s, &mut air, &f, false);
+        assert_eq!(s.state, State::Eapol);
+    }
+
+    /// A WPA3 station on a running link, its keys in place: the
+    /// temporal key, and the integrity group key 4 at packet number 10.
+    fn wpa3_running() -> (Station, Air, [u8; 16], [u8; 16]) {
+        let mut s = running(Security::Sae { h2e: false });
+        s.ptk = [0x3A; 64];
+        let mut air = Air::default();
+        s.install_pairwise(&mut air, false);
+        let igtk = [0x19; 16];
+        let soft = s.soft.as_mut().unwrap();
+        soft.igtk = Some((4, igtk));
+        soft.igtk_ipn = 10;
+        let tk = soft.tk;
+        (s, air, tk, igtk)
+    }
+
+    /// The packet number of a frame this firmware protected.
+    fn sent_pn(f: &[u8]) -> u64 {
+        ccmp::header(f).expect("a protected frame").0
+    }
+
+    /// Every frame protected under the pairwise key takes a number of
+    /// its own, management frames and data alike: the same number twice
+    /// under one key gives the key stream away.
+    #[test]
+    fn protected_management_and_data_frames_never_share_a_number() {
+        let (mut s, mut air, tk, _) = wpa3_running();
+        for pn in [1, 2] {
+            let ask = frame([0xD0, 0], &OWN, &AP, &AP, &[8, 0, pn as u8, 9]);
+            input(&mut s, &mut air, &sealed(ask, &tk, 0, pn), false);
+            assert!(s.send(&mut air, &IP, &AP, false));
+        }
+        assert_eq!(air.sent.len(), 4);
+        let numbers: Vec<u64> = air.sent.iter().map(|f| sent_pn(f)).collect();
+        assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+    }
+
+    /// A protected management frame recorded on the air and sent again
+    /// is not believed a second time: an SA Query request gets one
+    /// answer, and a deauthentication whose number is not new leaves
+    /// the link up.
+    #[test]
+    fn a_protected_management_frame_sent_again_is_dropped() {
+        let (mut s, mut air, tk, _) = wpa3_running();
+        let ask = sealed(frame([0xD0, 0], &OWN, &AP, &AP, &[8, 0, 1, 2]), &tk, 0, 5);
+        for (again, answers) in [(false, 1), (true, 1)] {
+            input(&mut s, &mut air, &ask, false);
+            assert_eq!(air.sent.len(), answers, "sent again: {again}");
+        }
+        let deauth = |pn| sealed(frame([0xC0, 0], &OWN, &AP, &AP, &[3, 0]), &tk, 0, pn);
+        for old in [4, 5] {
+            input(&mut s, &mut air, &deauth(old), false);
+            assert_eq!(s.state, State::Run, "number {old}");
+        }
+        input(&mut s, &mut air, &deauth(6), false);
+        assert_eq!(s.state, State::Idle);
+    }
+
+    /// A broadcast deauthentication signed with the integrity group key
+    /// `igtk` as key `id`, packet number `ipn`.
+    fn group_deauthentication(igtk: &[u8; 16], id: u16, ipn: u64) -> Vec<u8> {
+        let mut body = std::vec![3, 0, 76, 16];
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&ipn.to_le_bytes()[..6]);
+        body.extend_from_slice(&[0; 8]);
+        let mut f = frame([0xC0, 0], &BROADCAST, &AP, &AP, &body);
+        let mic = ccmp::bip_mic(igtk, &f);
+        let n = f.len();
+        f[n - 8..].copy_from_slice(&mic);
+        f
+    }
+
+    /// The same for the access point's broadcast deauthentications,
+    /// signed with the integrity group key: one whose number is not past
+    /// the last, or that names another key, is not believed.
+    #[test]
+    fn a_broadcast_deauthentication_sent_again_is_dropped() {
+        let (mut s, mut air, _, igtk) = wpa3_running();
+        for (id, ipn) in [(4, 10), (4, 9), (5, 11), (5, 10)] {
+            input(
+                &mut s,
+                &mut air,
+                &group_deauthentication(&igtk, id, ipn),
+                false,
+            );
+            assert_eq!(s.state, State::Run, "key {id}, number {ipn}");
+        }
+        // Signed with another key altogether.
+        input(
+            &mut s,
+            &mut air,
+            &group_deauthentication(&[0x1A; 16], 4, 11),
+            false,
+        );
+        assert_eq!(s.state, State::Run);
+        input(
+            &mut s,
+            &mut air,
+            &group_deauthentication(&igtk, 4, 11),
+            false,
+        );
+        assert_eq!(s.state, State::Idle);
+    }
+
+    /// A packet number is 48 bits: the stick gives its low 16 in one
+    /// word and the rest in the other (CCMP), or the TKIP sequence
+    /// counter's two low bytes and its four high ones. Past 65 535 the
+    /// high ones count: the link must go on, and a replay still be one.
+    #[test]
+    fn packet_numbers_past_sixteen_bits_keep_counting() {
+        let mut s = running(WPA2);
+        let mut air = Air::default();
+        let f = from_ap(0, &OWN, &IP);
+        for (pn, up) in [
+            (0xFFFF, true),
+            (0x1_0000, true),
+            (0x1_0000, false),
+            (0xFFFF, false),
+            (0x1_0001, true),
+            (0x12_3456_789A, true),
+            (0x12_3456_7899, false),
+            (0xFFFF_FFFF_FFFF, true),
+        ] {
+            let got = input_numbered(&mut s, &mut air, &f, true, pn);
+            assert_eq!(got.is_some(), up, "CCMP {pn:#x}");
+        }
+        // TKIP: TSC1, WEP seed, TSC0, flags in the first word.
+        let mut s = running(WPA2_TKIP);
+        for (pn, up) in [
+            (0x01FF_u64, true),
+            (0x0200, true),
+            (0xFFFF, true),
+            (0x1_0000, true),
+            (0x1_0000, false),
+            (0x02FF, false),
+            (0xAB_0001_0000, true),
+        ] {
+            let iv = ((pn >> 8) & 0xFF) as u32 | ((pn & 0xFF) as u32) << 16 | 0x2000_0000;
+            let got = input_words(&mut s, &mut air, &f, true, iv, (pn >> 16) as u32);
+            assert_eq!(got.is_some(), up, "TKIP {pn:#x}");
         }
     }
 }

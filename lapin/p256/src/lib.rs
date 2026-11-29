@@ -737,4 +737,73 @@ mod tests {
         assert!(Point::from_bytes(&bytes).is_none());
         assert!(Point::from_bytes(&[0xFF; 64]).is_none());
     }
+
+    /// `less` is what keeps coordinates below p and scalars below n: at
+    /// the bound itself, and whichever limb tells the two apart.
+    #[test]
+    fn less_tells_the_bound_itself_from_what_is_below_it() {
+        assert!(!less(&P, &P));
+        assert!(!less(&N, &N));
+        assert!(less(&N, &P) && !less(&P, &N));
+        for limb in 0..8 {
+            // One less in that limb where p has something there, one
+            // more where it has nothing.
+            let mut other = P;
+            let (low, high) = if P[limb] != 0 {
+                other[limb] -= 1;
+                (other, P)
+            } else {
+                other[limb] = 1;
+                (P, other)
+            };
+            assert!(less(&low, &high), "limb {limb}");
+            assert!(!less(&high, &low), "limb {limb}");
+        }
+        assert!(less(&[0; 8], &[1, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!less(&[0; 8], &[0; 8]));
+    }
+
+    /// Two field elements are the same only if every limb is: one that
+    /// differs in any of the eight is another element (a point off the
+    /// curve whose first limb happened to fit would pass for one on it).
+    #[test]
+    fn elements_that_differ_in_any_limb_are_not_equal() {
+        let a = Fe([0x1234_5678; 8]);
+        assert_eq!(a.equal_mask(&a), u32::MAX);
+        for limb in 0..8 {
+            let mut other = a;
+            other.0[limb] ^= 0x8000_0000;
+            assert_eq!(a.equal_mask(&other), 0, "limb {limb}");
+            assert_eq!(other.equal_mask(&a), 0, "limb {limb}");
+        }
+    }
+
+    /// A coordinate must be below p as it is written: x + p names the
+    /// same point of the curve, and is refused. (The lowest x that has
+    /// a point is found here, so that x + p still fits 32 bytes.)
+    #[test]
+    fn a_coordinate_past_p_is_refused_though_it_names_a_point() {
+        let (x, y) = (0u32..)
+            .find_map(|x| Some((x, curve_rhs(&Fe::from_u32(x)).sqrt()?)))
+            .unwrap();
+        let mut bytes = [0u8; 64];
+        bytes[28..32].copy_from_slice(&x.to_be_bytes());
+        bytes[32..].copy_from_slice(&y.to_bytes());
+        assert!(Point::from_bytes(&bytes).is_some(), "x = {x}");
+        // x + p, added limb by limb.
+        let mut sum = from_bytes(&bytes[..32].try_into().unwrap());
+        let mut carry = 0u64;
+        for (s, p) in sum.iter_mut().zip(P) {
+            let t = *s as u64 + p as u64 + carry;
+            *s = t as u32;
+            carry = t >> 32;
+        }
+        assert_eq!(carry, 0);
+        bytes[..32].copy_from_slice(&to_bytes(&sum));
+        assert!(Point::from_bytes(&bytes).is_none(), "x + p taken");
+        // And y = p alone, whatever x.
+        let mut bytes = Point::generator().to_bytes().unwrap();
+        bytes[32..].copy_from_slice(&to_bytes(&P));
+        assert!(Point::from_bytes(&bytes).is_none());
+    }
 }
