@@ -19,6 +19,11 @@ const TXD_SIZE: usize = 24;
 const RXD_SIZE: usize = 24;
 
 const REQ_DEVICE_MODE: u8 = 0x01;
+/// One register read (the chip's "single read"): the offset in wIndex,
+/// four bytes back, as a multiple read of one register. Violet's driver
+/// reads every register with it (`RT2501_READMULTIMAC 0x03` in its
+/// rt2501usb_hw.h); nabgcc's moved to 0x07 and kept `//0x03` beside it.
+const REQ_READ_MAC: u8 = 0x03;
 const REQ_WRITE_MULTI_MAC: u8 = 0x06;
 const REQ_READ_MULTI_MAC: u8 = 0x07;
 const REQ_READ_EEPROM: u8 = 0x09;
@@ -351,7 +356,7 @@ impl Rt2573 {
             },
             (0x80, 0) => Some(vec![0, 0]),
             (0x80, 8) => Some(vec![self.configured as u8]),
-            (0xC0, REQ_READ_MULTI_MAC) => self.read_mem(s),
+            (0xC0, REQ_READ_MULTI_MAC | REQ_READ_MAC) => self.read_mem(s),
             (0xC0, REQ_READ_EEPROM) => {
                 let start = s.index as usize;
                 let mut eeprom = self.eeprom;
