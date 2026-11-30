@@ -879,7 +879,7 @@ fn the_rescue_networks_beacons_stop_with_the_application() {
     m.soc.flash[APPLICATION_HEAD].copy_from_slice(&app);
     m.soc.pending_reset = Some(nabemu::soc::ResetCause::Watchdog);
     until(&mut m, 20_000, "the application", |m| {
-        m.console().contains("lapin 0.1")
+        m.console().contains("lapin 0.2")
     });
     wait(&mut m, 3000);
     m.radio.borrow_mut().tx.clear();

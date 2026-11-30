@@ -61,7 +61,7 @@ fn takes_lapin(m: &mut Machine, full: &[u8]) -> usize {
     let from = m.soc.uart_tx.len();
     m.visitor.as_mut().unwrap().post("/c", &encode_sim(full));
     until(m, 300_000, "lapin started", |m| {
-        said(m, from).contains("lapin 0.1")
+        said(m, from).contains("lapin 0.2")
     });
     m.visitor = None;
     assert!(!m.soc.board.button);
@@ -115,7 +115,7 @@ fn from_violets_firmware_to_its_network_with_one_press() {
         home.contains("Save and start"),
         "lapin's setup page: {home}"
     );
-    assert!(home.contains("lapin0.1"), "{home}");
+    assert!(home.contains("lapin0.2"), "{home}");
 
     m.air.push(terrier(Security::wpa2(PASSPHRASE)));
     serve(&mut m, metal::boot_response(&metal::print_number(4242)));
@@ -149,7 +149,7 @@ fn from_violets_firmware_to_its_network_with_one_press() {
     m.power_cycle();
     ninety_seconds(&mut m);
     let console = said(&m, again);
-    assert!(console.contains("lapin 0.1"), "{console}");
+    assert!(console.contains("lapin 0.2"), "{console}");
     assert!(!console.contains(BY_ITSELF), "{console}");
     assert!(!console.contains(SETUP), "{console}");
 }
@@ -273,11 +273,11 @@ fn an_update_over_the_network_never_opens_the_setup_network() {
     let mut m = on_network(&full, open());
     serve_first(&mut m, &metal::flash_core_then_image(&next, RESCUE));
     until(&mut m, 120_000, "the next application started", |m| {
-        m.console().matches("lapin 0.1").count() == 2
+        m.console().matches("lapin 0.2").count() == 2
     });
     assert_eq!(m.soc.flash[RESCUE..next.len()], next[RESCUE..]);
     assert_eq!(m.soc.flash[REACHED], next[RESCUE + 8..RESCUE + 12]);
-    let from = m.console().rfind("lapin 0.1").unwrap();
+    let from = m.console().rfind("lapin 0.2").unwrap();
     m.air.clear();
     ninety_seconds(&mut m);
     let console = said(&m, from);

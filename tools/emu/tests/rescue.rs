@@ -155,7 +155,7 @@ fn an_application_that_keeps_restarting_is_taken_back() {
     wait(&mut m, 3000);
     let tail = &m.console()[m.console().rfind("secours").unwrap()..];
     assert!(
-        tail.contains("lapin 0.1"),
+        tail.contains("lapin 0.2"),
         "the application runs again:\n{tail}"
     );
 }
@@ -269,10 +269,10 @@ fn a_power_on_is_no_failed_start_even_if_the_ram_kept_its_words() {
     let said = m.console().len();
     until(&mut m, 20_000, "a start", |m| {
         let after = &m.console()[said..];
-        after.contains("lapin 0.1") || after.contains("secours")
+        after.contains("lapin 0.2") || after.contains("secours")
     });
     let after = &m.console()[said..];
-    assert!(after.contains("lapin 0.1"), "taken back at once:\n{after}");
+    assert!(after.contains("lapin 0.2"), "taken back at once:\n{after}");
     // And it is counted from there: three more, then the rescue core.
     taken_over(&mut m, said, 2 + 3);
 }

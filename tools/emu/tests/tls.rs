@@ -1,0 +1,397 @@
+//! lapin's TLS (its natives, `docs/lapin-natives.md`) on the emulated
+//! rabbit, against real TLS servers on this machine: rustls, as clapier
+//! serves, in the test's own process, and OpenSSL's `s_server` when it
+//! is installed. The rabbit runs `tls/probe.mtl` (served as its
+//! bytecode), which carries the connection's bytes over raw frames to
+//! the emulated network's host (`Lan::local`), handed here to the
+//! server. What is measured, on the emulated ARM7 at 32 MHz: the
+//! handshake from the probe's `tlsStart` to the connection open, the
+//! first bytes of the application back, the watchdog, the stacks and
+//! the sound playing all along. What is refused: a server without the
+//! pinned key, a record tampered with, a TLS 1.2 server; a handshake cut
+//! short never opens.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+
+use common::{IRQ_FLOOR, PROGRAM_FLOOR, STACK_TOP, SYSTEM, lapin, ms, on_network, wpa2};
+use nabemu::Machine;
+use nabemu::metal;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection};
+use sha2::{Digest, Sha256};
+
+const PROBE: &[u8] = include_bytes!("tls/probe.bc");
+
+/// lapin's keys block (`lapin/core/src/trust.rs`): "LKY1", generation,
+/// two pins, no program key, the first four bytes of its SHA-256.
+fn keys_block(pins: [[u8; 32]; 2]) -> Vec<u8> {
+    let mut b = b"LKY1".to_vec();
+    b.extend(0u32.to_le_bytes());
+    b.extend(pins[0]);
+    b.extend(pins[1]);
+    b.extend([0; 64]);
+    let check = Sha256::digest(&b);
+    b.extend(&check[..4]);
+    b
+}
+
+struct Identity {
+    cert: rustls::pki_types::CertificateDer<'static>,
+    key: PrivatePkcs8KeyDer<'static>,
+    pin: [u8; 32],
+    dir: std::path::PathBuf,
+}
+
+fn identity(name: &str) -> Identity {
+    let made = rcgen::generate_simple_self_signed(vec!["clapier.test".into()]).unwrap();
+    let spki = rcgen::PublicKeyData::subject_public_key_info(&made.signing_key);
+    let dir = std::env::temp_dir().join(format!("nabemu-tls-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    Identity {
+        cert: made.cert.der().clone(),
+        key: PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()),
+        pin: Sha256::digest(&spki).into(),
+        dir,
+    }
+}
+
+fn rustls_server(id: &Identity, versions: &[&'static rustls::SupportedProtocolVersion]) -> Server {
+    let config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![id.cert.clone()],
+                PrivateKeyDer::Pkcs8(id.key.clone_key()),
+            )
+            .unwrap();
+    Server::Rustls(Box::new(ServerConnection::new(Arc::new(config)).unwrap()))
+}
+
+/// The server on the other side of the raw frames.
+enum Server {
+    Rustls(Box<ServerConnection>),
+    Tcp(TcpStream, std::process::Child),
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Server::Tcp(_, child) = self {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Server {
+    /// Bytes from the rabbit in, the server's answer out.
+    fn exchange(&mut self, from_rabbit: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Server::Rustls(s) => {
+                let mut at = from_rabbit;
+                while !at.is_empty() {
+                    s.read_tls(&mut at).unwrap();
+                }
+                let _ = s.process_new_packets();
+                // The application: the probe's request answered.
+                let mut req = Vec::new();
+                let _ = s.reader().read_to_end(&mut req);
+                if req.starts_with(b"GET /probe") {
+                    s.writer()
+                        .write_all(b"HTTP/1.0 200 OK\r\n\r\nlapin hears rustls")
+                        .unwrap();
+                }
+                while s.wants_write() {
+                    s.write_tls(&mut out).unwrap();
+                }
+            }
+            Server::Tcp(tcp, _) => {
+                if !from_rabbit.is_empty() {
+                    let _ = tcp.write_all(from_rabbit);
+                }
+                let mut b = [0u8; 16384];
+                // A real server answers in real time: a moment for it.
+                tcp.set_read_timeout(Some(std::time::Duration::from_millis(
+                    if from_rabbit.is_empty() { 1 } else { 30 },
+                )))
+                .unwrap();
+                while let Ok(n) = tcp.read(&mut b) {
+                    if n == 0 {
+                        break;
+                    }
+                    out.extend_from_slice(&b[..n]);
+                    tcp.set_read_timeout(Some(std::time::Duration::from_millis(5)))
+                        .unwrap();
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What a run saw.
+#[derive(Debug, Default)]
+struct Run {
+    start: Option<u64>,
+    /// Each state the probe printed, with its time.
+    states: Vec<(i32, u64)>,
+    /// When the server's answer was printed.
+    data_at: Option<u64>,
+    data: String,
+    /// The codec's gaps once the sound runs, and the least it held.
+    gaps: Vec<(u64, u64)>,
+    low: usize,
+}
+
+impl Run {
+    fn opened_in(&self) -> Option<u64> {
+        let open = self.states.iter().find(|(s, _)| *s == 2)?.1;
+        Some(open - self.start?)
+    }
+
+    fn last_state(&self) -> Option<i32> {
+        self.states.last().map(|(s, _)| *s)
+    }
+}
+
+/// The probe, through `tamper` on its way from the server, until
+/// `until` ms after the probe started or the answer came.
+fn run(
+    m: &mut Machine,
+    server: &mut Server,
+    tamper: &mut dyn FnMut(&mut Vec<u8>),
+    until: u64,
+) -> Run {
+    let mut r = Run {
+        low: usize::MAX,
+        ..Run::default()
+    };
+    let mut seen = 0;
+    let mut sound_from = None;
+    loop {
+        let now = m.soc.millis() + 1;
+        m.run_until_ms(now);
+        let lan = m.lan.as_mut().unwrap();
+        let mut up = Vec::new();
+        while let Some(p) = lan.local.pop_front() {
+            up.extend(p);
+        }
+        let mut down = if up.is_empty() && matches!(server, Server::Rustls(_)) {
+            Vec::new()
+        } else {
+            server.exchange(&up)
+        };
+        if !down.is_empty() {
+            tamper(&mut down);
+        }
+        for chunk in down.chunks(1400) {
+            assert!(lan.send_local(chunk));
+        }
+        // The probe's lines, as they come.
+        let console = m.console();
+        for line in console[seen..].lines() {
+            if let Some(rest) = line.strip_prefix("TLS START ") {
+                r.start = rest.split(' ').nth(1).and_then(|t| t.trim().parse().ok());
+            } else if let Some(rest) = line.strip_prefix("TLS STATE ") {
+                let mut f = rest.split(' ');
+                let s = f.next().unwrap().parse().unwrap();
+                let t = f.next().unwrap().trim().parse().unwrap();
+                r.states.push((s, t));
+            } else if let Some(rest) = line.strip_prefix("TLS DATA ") {
+                r.data.push_str(rest);
+                r.data_at.get_or_insert(now);
+            }
+        }
+        if let Some(i) = console.rfind('\n') {
+            seen = seen.max(i + 1);
+        }
+        let codec = &m.soc.board.codec;
+        if codec.current.is_some() && sound_from.is_none() {
+            sound_from = Some(now + 500);
+        }
+        if sound_from.is_some_and(|f| now > f) {
+            r.low = r.low.min(codec.buffered);
+        }
+        let done = r.data_at.is_some() || r.last_state().is_some_and(|s| s < 0);
+        if done || r.start.is_some_and(|s| now > s + until) || now > 120_000 {
+            break;
+        }
+    }
+    let from = sound_from.unwrap_or(u64::MAX);
+    r.gaps = m
+        .soc
+        .board
+        .codec
+        .gaps
+        .iter()
+        .copied()
+        .filter(|(at, _)| *at >= from)
+        .collect();
+    r
+}
+
+/// The rabbit on its network, its keys pinning `pins`, the probe served.
+fn rabbit(image: &[u8], pins: [[u8; 32]; 2]) -> Machine {
+    let mut m = on_network(image, wpa2());
+    let at = nabemu::config::OFFSET + 0xD00;
+    let block = keys_block(pins);
+    m.soc.flash[at..at + block.len()].copy_from_slice(&block);
+    common::serve(&mut m, metal::boot_response(PROBE));
+    m
+}
+
+/// The stacks' and the watchdog's marks against their budgets.
+fn limits(m: &Machine) -> (u32, u32, u64) {
+    let program = IRQ_FLOOR.saturating_sub(m.stack_low[SYSTEM]);
+    let irq = STACK_TOP.saturating_sub(m.stack_low[common::IRQ]);
+    let unfed = ms(m.soc.watchdog_longest.max(m.soc.watchdog_unfed()));
+    assert!(
+        m.stack_low[SYSTEM] >= PROGRAM_FLOOR,
+        "program stack {program} bytes"
+    );
+    assert!(
+        unfed <= common::WATCHDOG_BUDGET_MS,
+        "watchdog unfed {unfed} ms"
+    );
+    (program, irq, unfed)
+}
+
+/// The budget of a handshake on the rabbit, from `tlsStart` to the
+/// connection open, its three scalar multiplications and the signature's
+/// check included: a rabbit back on its line after a drop is not to wait
+/// longer than this for its line to be secure again.
+const HANDSHAKE_BUDGET_MS: u64 = 2500;
+
+#[test]
+fn a_handshake_with_rustls_on_the_rabbit() {
+    let Some(image) = lapin() else { return };
+    let id = identity("rustls");
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&id, &[&rustls::version::TLS13]);
+    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
+    let opened = r
+        .opened_in()
+        .unwrap_or_else(|| panic!("never opened: {r:?}"));
+    assert!(r.data.contains("lapin hears rustls"), "{r:?}");
+    let first_byte = r.data_at.unwrap() - r.start.unwrap();
+    let (program, irq, unfed) = limits(&m);
+    eprintln!(
+        "rustls: open {opened} ms after tlsStart, the answer {first_byte} ms after; program \
+         stack {program} B, interrupt stack {irq} B, watchdog unfed {unfed} ms at most; sound \
+         gaps {:?}, at least {} bytes in the codec",
+        r.gaps, r.low
+    );
+    assert!(opened <= HANDSHAKE_BUDGET_MS, "handshake {opened} ms");
+    assert_eq!(r.gaps, [], "the sound stopped during the handshake");
+}
+
+#[test]
+fn a_server_without_the_pinned_key_is_refused() {
+    let Some(image) = lapin() else { return };
+    let (id, other) = (identity("pin"), identity("other"));
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&other, &[&rustls::version::TLS13]);
+    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
+    assert_eq!(r.last_state(), Some(-42), "{r:?}");
+    assert!(r.data.is_empty());
+}
+
+#[test]
+fn a_tampered_record_is_refused() {
+    let Some(image) = lapin() else { return };
+    let id = identity("tamper");
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&id, &[&rustls::version::TLS13]);
+    // The server's whole first flight, one byte of its encrypted part.
+    let mut done = false;
+    let r = run(
+        &mut m,
+        &mut server,
+        &mut |b| {
+            if !done && b.len() > 200 {
+                let n = b.len();
+                b[n - 30] ^= 1;
+                done = true;
+            }
+        },
+        20_000,
+    );
+    assert_eq!(r.last_state(), Some(-20), "{r:?}");
+}
+
+#[test]
+fn a_handshake_cut_short_never_opens() {
+    let Some(image) = lapin() else { return };
+    let id = identity("cut");
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&id, &[&rustls::version::TLS13]);
+    let r = run(
+        &mut m,
+        &mut server,
+        &mut |b| b.truncate(b.len().saturating_sub(40)),
+        8_000,
+    );
+    assert_eq!(r.last_state(), Some(1), "{r:?}");
+    assert!(r.data.is_empty());
+}
+
+#[test]
+fn a_tls12_server_is_refused() {
+    let Some(image) = lapin() else { return };
+    let id = identity("tls12");
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&id, &[&rustls::version::TLS12]);
+    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
+    assert_eq!(r.last_state(), Some(-(256 + 70)), "{r:?}");
+}
+
+/// OpenSSL's server, over a real TCP connection on this machine.
+#[test]
+fn a_handshake_with_openssl_on_the_rabbit() {
+    let Some(image) = lapin() else { return };
+    let id = identity("openssl");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let Ok(child) = std::process::Command::new("openssl")
+        .args(["s_server", "-accept", &port.to_string(), "-www", "-tls1_3"])
+        .args(["-cert", "cert.pem", "-key", "key.pem"])
+        .current_dir(&id.dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        assert!(
+            std::env::var_os("NABEMU_REQUIRE_IMAGES").is_none(),
+            "openssl is not installed"
+        );
+        eprintln!("skipped: openssl is not installed");
+        return;
+    };
+    let start = std::time::Instant::now();
+    let tcp = loop {
+        if let Ok(t) = TcpStream::connect(("127.0.0.1", port)) {
+            break t;
+        }
+        assert!(start.elapsed().as_secs() < 30, "s_server never listened");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut server = Server::Tcp(tcp, child);
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
+    let opened = r
+        .opened_in()
+        .unwrap_or_else(|| panic!("never opened: {r:?}"));
+    assert!(r.data.contains("HTTP/1.0 200"), "{r:?}");
+    eprintln!("openssl: open {opened} ms after tlsStart");
+}

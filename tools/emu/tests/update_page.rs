@@ -43,7 +43,7 @@ fn lapin_posted_to(from: &str) {
         let before = m.soc.uart_tx.len();
         m.visitor.as_mut().unwrap().post("/c", &sim);
         until(&mut m, 300_000, "lapin started", |m| {
-            String::from_utf8_lossy(&m.soc.uart_tx[before..]).contains("lapin 0.1")
+            String::from_utf8_lossy(&m.soc.uart_tx[before..]).contains("lapin 0.2")
         });
         assert_eq!(
             m.soc.flash[..full.len()],
@@ -85,7 +85,7 @@ fn from_lapin() {
     let (before, core) = (m.soc.uart_tx.len(), m.soc.flash_sector_erases[..5].to_vec());
     m.visitor.as_mut().unwrap().post("/c", &encode_sim(&full));
     until(&mut m, 300_000, "lapin started again", |m| {
-        String::from_utf8_lossy(&m.soc.uart_tx[before..]).contains("lapin 0.1")
+        String::from_utf8_lossy(&m.soc.uart_tx[before..]).contains("lapin 0.2")
     });
     assert_eq!(
         m.soc.flash_sector_erases[..5],

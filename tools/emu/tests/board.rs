@@ -60,13 +60,18 @@ fn button_at_power_on_starts_setup_mode() {
     assert_eq!(beacon[34] & 0x10, 0, "no encryption announced");
 }
 
-/// Held for more than seven seconds, the button starts the factory
-/// test instead: everything white.
+/// Held for more than seven seconds, the button starts the C
+/// firmware's factory test instead: everything white. lapin 0.2 has
+/// none (`lapin/boot.sh`): it stays in setup mode, blue.
 #[test]
 fn button_held_seven_seconds_starts_the_factory_test() {
     let mut m = under_test();
     m.soc.board.button = true;
     m.run_until_ms(9000);
+    if nabemu::testing::is_lapin() {
+        assert_eq!(m.soc.board.leds[LED_BOTTOM], [0, 0, 126]);
+        return;
+    }
     assert_eq!(m.soc.board.leds, [WHITE; 5]);
     assert_eq!(m.soc.board.leds[LED_BOTTOM], WHITE);
     assert!(!m.console().contains("gomaster"));

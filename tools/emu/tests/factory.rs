@@ -1,6 +1,8 @@
-//! The factory test built into the boot bytecode, step by step: it
-//! exercises the ears, the tag reader, the loudspeaker and the
-//! microphone, which makes it a good way to check them here.
+//! The factory test built into the C firmware's boot bytecode, step by
+//! step: it exercises the ears, the tag reader, the loudspeaker and the
+//! microphone, which makes it a good way to check them here. Run on r3,
+//! whatever the firmware under test: lapin 0.2's boot has no factory
+//! test (`lapin/boot.sh`; its `selftest` image does those checks).
 //!
 //! Button held more than seven seconds at power-on starts it; every
 //! click moves to the next step, which begins two seconds later.
@@ -14,7 +16,7 @@ use nabemu::rfid::Tag;
 use nabemu::vs1003::{Format, adpcm_decode};
 
 fn in_factory_test() -> Machine {
-    common::in_factory_test(&nabemu::testing::image())
+    common::in_factory_test(&common::r3())
 }
 
 /// Click until the test reaches the given step (the first click after

@@ -32,7 +32,7 @@ fn the_firmware_boots_its_bytecode_and_stays_up() {
     let console = m.console();
     // The bytecode starts at once, as with the C firmware, and the stick
     // comes up in the first turn of the main loop.
-    assert!(console.starts_with("lapin 0.1\n"), "{console}");
+    assert!(console.starts_with("lapin 0.2\n"), "{console}");
     assert!(
         console.contains("\nwifi 00:19:db:00:00:01 radio 02\n"),
         "{console}"

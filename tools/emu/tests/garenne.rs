@@ -67,7 +67,7 @@ fn the_firmware_says_which_it_is_and_what_its_link_runs_on() {
     if nabemu::testing::is_lapin() {
         assert_eq!(
             card,
-            "LAPN lapin0.1 up=1 link=wpa2 pw=1 key=16 akm=0004 over=---- sel=- ofail=0 strikes=0 held=0"
+            "LAPN lapin0.2 up=1 link=wpa2 pw=1 key=16 akm=0004 over=---- sel=- ofail=0 strikes=0 held=0"
         );
     } else {
         assert_eq!(card, "no identity card: the C firmware");
@@ -85,7 +85,7 @@ fn the_card_says_wpa3_where_the_link_runs_on_it() {
         return;
     };
     assert!(
-        card.starts_with("LAPN lapin0.1 up=1 link=wpa3 pw=1 "),
+        card.starts_with("LAPN lapin0.2 up=1 link=wpa3 pw=1 "),
         "{card}"
     );
     assert!(card.ends_with(" strikes=0 held=1"), "{card}");

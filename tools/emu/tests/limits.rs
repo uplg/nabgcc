@@ -8,12 +8,10 @@ mod common;
 
 use common::{
     IRQ, IRQ_FLOOR, PROGRAM_FLOOR, STACK_TOP, SYSTEM, WATCHDOG_BUDGET_MS, ap_saw, authorized,
-    garenne, in_factory_test, lapin, ms, on_wpa3_network, press, serve, serving, time_printed,
-    until_every,
+    garenne, lapin, ms, on_wpa3_network, serve, serving, time_printed, until_every,
 };
 use nabemu::Machine;
 use nabemu::air::ApEvent;
-use nabemu::rfid::Tag;
 
 fn check(m: &Machine, scenario: &str) {
     let irq = m.stack_low[IRQ];
@@ -103,24 +101,6 @@ fn setup_page_and_key_derivation() {
     let Some(image) = lapin() else { return };
     let (m, _) = common::set_up_from_the_page(&image);
     check(&m, "setup page, key derivation, join");
-}
-
-/// The factory test: ears, a tag, a tone, a recording played back.
-#[test]
-fn factory_test() {
-    let Some(image) = lapin() else { return };
-    let mut m = in_factory_test(&image);
-    m.soc
-        .board
-        .rfid
-        .tags
-        .push(Tag::new([0xD0, 2, 0x1A, 3, 4, 5, 6, 7]));
-    for _ in 1..6 {
-        press(&mut m, 200, 3000);
-    }
-    // Step 6: hold to record, let go to hear it.
-    press(&mut m, 3000, 5000);
-    check(&m, "factory test");
 }
 
 /// A collection with the heap nearly full of small blocks, a third of

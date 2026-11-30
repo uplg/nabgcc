@@ -532,7 +532,7 @@ mod rescue_network {
         rescue_network_up(&mut m);
         let c = m.console();
         assert!(c.contains("secours: asked for"), "{c}");
-        assert!(!c.contains("lapin 0.1"), "the application ran:\n{c}");
+        assert!(!c.contains("lapin 0.2"), "the application ran:\n{c}");
         assert!(m.events.is_empty(), "{:?}", m.events);
     }
 
@@ -553,7 +553,7 @@ mod rescue_network {
             }
             m.soc.board.button = false;
             until(&mut m, 10_000, "the application", |m| {
-                m.console().contains("lapin 0.1")
+                m.console().contains("lapin 0.2")
             });
             assert!(!m.console().contains("secours"), "{}", m.console());
         }
@@ -609,7 +609,7 @@ mod rescue_network {
         });
         until(&mut m, 30_000, "the application", |m| {
             let c = m.console();
-            c[c.rfind("secours: back").unwrap()..].contains("lapin 0.1")
+            c[c.rfind("secours: back").unwrap()..].contains("lapin 0.2")
         });
     }
 }

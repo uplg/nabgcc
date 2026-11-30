@@ -1,0 +1,91 @@
+// The TLS probe: a bytecode for tests/tls.rs. On the link the boot left
+// up, it opens a TLS connection with lapin's natives and carries the
+// bytes over raw frames of the local experimental EtherType (88b5) to
+// the emulator's host, which hands them to a real TLS server: the
+// firmware's TLS, without a TCP stack in bytecode. Once open it asks
+// "GET /probe" and prints what comes back. All along it plays a sound,
+// fed from its loop, to show the handshake does not starve it.
+//
+// Console lines, for the test: TLS START <slot> <ms>, TLS STATE <state>
+// <ms> at each change, TLS DATA <text>.
+//
+// Built by build.sh (the Metal compiler that knows lapin's natives);
+// probe.bc is committed.
+
+proto main 0;;
+
+const LLC="\$aa\$aa\$03\$00\$00\$00\$88\$b5";;
+const GATEWAY="\$02\$00\$00\$00\$00\$01";;
+const NAME="clapier.test";;
+const ASK="GET /probe HTTP/1.0\13\n\13\n";;
+
+var slot;;
+var pend;;
+var last;;
+var asked;;
+var header;;
+var samples;;
+
+// 16-bit samples at 8 kHz, one channel, no end.
+fun mkheader=
+	strcatlist "RIFF\$ff\$ff\$ff\$ffWAVEfmt \16\0\0\0\1\0\1\0\$40\$1f\0\0\$80\$3e\0\0\2\0\16\0data\$ff\$ff\$ff\$ff"::nil;;
+
+fun mksamples=
+	let strnew 4096 -> s in
+	(
+		for i=0;i<4096 do strset s i i*7;
+		s
+	);;
+
+fun feed room=playFeed samples 0 room;;
+
+fun onframe frame mac=
+	if (strlen frame)>8 && !vstrcmp frame 0 LLC 0 8 then
+		set pend=strcat pend strsub frame 8 nil;
+	0;;
+
+// Whatever the connection has to send, in frames of at most 1400 bytes.
+fun send out i=
+	if i<strlen out then
+	(
+		netSend strcat LLC strsub out i 1400 0 nil GATEWAY 0 1;
+		send out i+1400
+	);;
+
+fun loop=
+	if slot==nil then
+	(
+		if netState==4 then
+		(
+			set slot=tlsStart NAME;
+			Secho "TLS START "; Iecho slot; Secho " "; Iecholn time_ms
+		);
+		0
+	)
+	else
+	(
+		if strlen pend then
+		(
+			let tlsPut slot pend 0 strlen pend -> n in
+			if n>0 then set pend=strsub pend n nil
+		);
+		let tlsGet slot -> out in if out!=nil then (send out 0; 0);
+		let tlsState slot -> st in
+		(
+			if st!=last then (Secho "TLS STATE "; Iecho st; Secho " "; Iecholn time_ms; set last=st);
+			if st==2 && asked==nil then (set asked=1; tlsSend slot ASK 0 strlen ASK)
+		);
+		let tlsRecv slot -> s in if s!=nil then (Secho "TLS DATA "; Secholn s);
+		0
+	);
+	0;;
+
+fun main=
+	set pend="";
+	set header=mkheader;
+	set samples=mksamples;
+	playStart 1024 #feed;
+	playFeed header 0 nil;
+	netCb #onframe;
+	loopcb #loop;
+	0;;
