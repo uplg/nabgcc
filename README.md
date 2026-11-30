@@ -25,10 +25,14 @@ November 2026.
 
 ## Update your rabbit
 
-This works whatever your rabbit runs today: Violet's original firmware,
-an older firmware from this repository, or lapin itself. You need the
-rabbit, its power supply, and a computer or a phone with Wi-Fi. Count
-ten minutes.
+This is the way in from the firmwares of this repository and its
+ancestors (RedoXyde's nabgcc of 2018, ours since) and from lapin
+itself. You need the rabbit, its power supply, and a computer or a
+phone with Wi-Fi. Count ten minutes.
+
+**If your rabbit never left Violet's own firmware**: it has the same
+update page, but lapin has not been tested from it yet. Please
+[tell us](https://github.com/uplg/nabgcc/issues) before you start.
 
 **Before you start.** In the first second of the update, the old
 firmware replaces its own first pages. A power cut in that second can
@@ -65,8 +69,8 @@ Wi-Fi network that has no internet, and the next step then fails.
 1. Open a browser at **http://192.168.0.1**. This is the rabbit's own
    setup page.
 2. Follow the link to the firmware update: *update the firmware* at the
-   bottom of the page, or *Click here for firmware upgrade* on Violet's
-   original page. You can also go straight to http://192.168.0.1/u.htm.
+   bottom of the page, or *Click here for firmware upgrade* on an older
+   page. You can also go straight to http://192.168.0.1/u.htm.
 3. Choose the `lapin-0.1.sim` file and send it.
 
 The rabbit takes the file, writes it, and restarts by itself. Give it a

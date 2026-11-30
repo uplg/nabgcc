@@ -10,8 +10,9 @@ firmware that runs writes the whole image itself, from the first
 sector, its watchdog unfed: item 6 below. It ends on lapin with the
 flash's typical timings (the old firmware writes it all) and with the
 manual's slowest (it is bitten past the rescue core, which finishes
-from the external RAM), from Violet's firmware of 2006 as from the C
+from the external RAM), from RedoXyde's nabgcc of 2018 as from the C
 firmware of this repository (`tools/emu/tests/update_page.rs`).
+Violet's own firmware has not been tried: no image of it is here.
 
 **Over the air**, from the C firmware (r3) the rabbit runs, as any update
 clapier sends: no JTAG anywhere. Garenne has the C firmware write the
@@ -49,7 +50,8 @@ What it taught, now in the procedure:
   card then said `link=wpa3 sel=1 held=1`: the first WPA3 link on a
   real stick, the frames protected by the firmware itself. Still to be
   told by a rabbit: the rescue network and both gestures, the console's
-  lines, the update page from Violet's firmware.
+  lines, the update page on a real rabbit, and from Violet's own
+  firmware at all.
 
 ## What is settled in the emulator
 

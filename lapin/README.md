@@ -132,5 +132,6 @@ start and writes the application (`docs/first-flash.md`).
 On the real rabbit, WPA3 runs (a Freebox, which keeps it in an RSN
 override element: `over=` and `sel=` in the identity card). Not yet
 exercised there: the rescue network and its two button gestures, the
-update page from Violet's firmware, and the console's lines, which
+update page (and Violet's own firmware at all, even in the emulator:
+no image of it is here), and the console's lines, which
 nobody has read (`../docs/first-flash.md`).

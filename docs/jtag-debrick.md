@@ -21,7 +21,7 @@ config/serial) is protected by the stub and never erased.
 | `tools/jtag/build-stub.sh` | builds `stub.bin` via Docker (arm-none-eabi) |
 | `tools/jtag/nabaztag-pi1.cfg` | OpenOCD 0.12 config, Pi 1/Zero GPIO bit-bang |
 | `tools/jtag/flash-jtag.tcl` | `backup_flash` + `flash_rabbit` procs |
-| `vendor/nabgcc-latest/Nab0013-original.bin` | original Violet firmware, decrypted from `Nab0013.01ca89.sim` (105,128 bytes, round-trip verified) |
+| `vendor/nabgcc-latest/Nab0013-original.bin` | RedoXyde's nabgcc 0.0.0.13 of February 2018 (its banner says "Feb 11 2018"), decrypted from `Nab0013.01ca89.sim` (105,128 bytes, round-trip verified). Not Violet's own firmware, whatever its name suggests |
 
 ## Wiring (6 Dupont wires, no soldering if J29 is populated)
 

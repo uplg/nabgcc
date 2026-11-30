@@ -20,10 +20,16 @@ this file keeps what is not.
 
 ## Not yet done on a real rabbit
 
-- **The update page from Violet's firmware** (the README's walkthrough):
-  run in the emulator from Violet's firmware, the C firmware and lapin
-  (`tools/emu/tests/update_page.rs`). Garen took the other road, over
-  the air through garenne. The second rabbit will be the first.
+- **The update page on a real rabbit** (the README's walkthrough): run
+  in the emulator from RedoXyde's nabgcc of 2018, the C firmware and
+  lapin (`tools/emu/tests/update_page.rs`). Garen took the other road,
+  over the air through garenne. The second rabbit will be the first.
+- **Violet's own firmware, at all.** `artifacts/Nab0013.01ca89.sim` is
+  not it, whatever its name says: its banner reads "Feb 11 2018", it is
+  RedoXyde's nabgcc 0.0.0.13. No image of Violet's firmware is in the
+  repository; one has to be found (Violet's published sources, an
+  archive, or a dump of a rabbit that never left it) before anything
+  can be said of flashing lapin from it.
 - **The rescue network**, its page, the button held 20 s (21.5 from
   power-on) and the core's own gesture.
 - A rekey, WPA and WEP networks, the tag reader, sound beyond
