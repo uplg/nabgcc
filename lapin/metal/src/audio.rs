@@ -6,7 +6,7 @@
 //! asks for data. Recording, the codec's ADPCM words go to the record
 //! callback as they come.
 
-use crate::{AUDIO_FIFOPLAY, Host, NIL, SYS_CBPLAY, SYS_CBREC, Vm, int, pnt, val};
+use crate::{AUDIO_FIFOPLAY, Bytes, Host, NIL, SYS_CBPLAY, SYS_CBREC, Vm, int, pnt, val};
 
 const VS1003_MODE: u8 = 0x00;
 const VS1003_DECODE_TIME: u8 = 0x04;
@@ -88,19 +88,15 @@ fn sign_magnitude(pcm: i16) -> (i32, i32) {
     (sign, pcm.min(32635))
 }
 
-fn alaw_encode(pcm: i16) -> u8 {
+/// A sample in A-law, or in mu-law when `mu`.
+#[inline(never)]
+fn law_encode(pcm: i16, mu: bool) -> u8 {
     let (sign, pcm) = sign_magnitude(pcm);
+    let pcm = if mu { pcm + 0x84 } else { pcm };
     let e = exponent(pcm >> 8);
-    let mantissa = (pcm >> if e == 0 { 4 } else { e + 3 }) & 0x0f;
-    ((sign | e << 4 | mantissa) as u8) ^ 0xD5
-}
-
-fn mulaw_encode(pcm: i16) -> u8 {
-    let (sign, pcm) = sign_magnitude(pcm);
-    let pcm = pcm + 0x84;
-    let e = exponent(pcm >> 8);
-    let mantissa = (pcm >> (e + 3)) & 0x0f;
-    !((sign | e << 4 | mantissa) as u8)
+    let shift = if e == 0 && !mu { 4 } else { e + 3 };
+    let code = (sign | e << 4 | (pcm >> shift) & 0x0f) as u8;
+    if mu { !code } else { code ^ 0xD5 }
 }
 
 pub(crate) struct Audio {
@@ -284,10 +280,10 @@ impl<H: Host> Vm<'_, H> {
                 return;
             }
         }
+        let heap = Bytes(crate::bytes_mut(&mut self.mem.heap));
         for k in 0..len.max(0) {
-            let v = self.b(src + k);
             if let Some(d) = self.mem.fifo.get_mut((at + k) as usize) {
-                *d = v;
+                *d = heap.get(src + k);
             }
         }
     }
@@ -481,11 +477,12 @@ impl<H: Host> Vm<'_, H> {
         // The push may have collected and moved the block: from the
         // stack, as the C's VSTACKGET(0).
         let mut at = Self::start_bin(val(self.sget(0)));
+        let mut m = Bytes(crate::bytes_mut(&mut self.mem.heap));
         while words > 0 {
             words -= 1;
             let v = self.host.codec_read(VS1003_HDAT0);
-            self.set_b(at, (v >> 8) as u8);
-            self.set_b(at + 1, v as u8);
+            m.set(at, (v >> 8) as u8);
+            m.set(at + 1, v as u8);
             at += 2;
         }
         self.push(self.cget(self.sys_start, SYS_CBREC));
@@ -503,8 +500,9 @@ impl<H: Host> Vm<'_, H> {
         if start < 0 || start.wrapping_add(256) > len {
             return 0;
         }
-        self.decode_block(src + start, None);
-        self.audio.vol >> 8
+        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
+        decode_block(&mut Bytes(m), audio, src + start, None);
+        audio.vol >> 8
     }
 
     /// `AudioAdp2wav`: 256-byte ADPCM blocks to 505 16-bit samples each.
@@ -526,30 +524,13 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (mut s, mut d) = (src + isrc, dst + idst);
+        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
+        let mut m = Bytes(m);
         while len > 0 {
-            self.decode_block(s, Some(d));
+            decode_block(&mut m, audio, s, Some(d));
             s += 256;
             d += 505 * 2;
             len -= 256;
-        }
-    }
-
-    /// A 256-byte ADPCM block: its first sample and step index, then 252
-    /// bytes of two nibbles. The 505 samples go to `dst` if there is one.
-    fn decode_block(&mut self, src: i32, dst: Option<i32>) {
-        let s0 = self.short(src);
-        self.audio.decode_init(s0, self.short(src + 2));
-        if let Some(d) = dst {
-            self.put16(d, s0 as i16);
-        }
-        for i in 0..252 {
-            let c = self.b(src + 4 + i) as u32;
-            let a = self.audio.decode(c & 15);
-            let b = self.audio.decode((c >> 4) & 15);
-            if let Some(d) = dst {
-                self.put16(d + 2 + 4 * i, a);
-                self.put16(d + 4 + 4 * i, b);
-            }
         }
     }
 
@@ -581,37 +562,13 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (mut s, mut d) = (src + isrc, dst + idst);
+        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
+        let mut m = Bytes(m);
         while len > 0 {
-            self.adpcm_encode_block(s, d);
+            encode_block(&mut m, audio, s, d);
             s += 505 * 2;
             d += 256;
             len -= 505 * 2;
-        }
-    }
-
-    /// `adpcmencode`.
-    fn adpcm_encode_block(&mut self, src: i32, dst: i32) {
-        let sample = |vm: &Self, i: i32| vm.get16(src + 2 * i);
-        let s1 = sample(self, 0);
-        let s2 = sample(self, 1);
-        self.audio.predicted = s1;
-        let delta = (s2 as i32 - s1 as i32).abs().min(32767);
-        let mut index = 0;
-        // The C walks the table unchecked; 32767 is its last entry.
-        while (STEPS[index] as u32) < delta as u32 {
-            index += 1;
-        }
-        self.audio.step_index = index as u8;
-        self.put16(dst, s1);
-        self.put16(dst + 2, index as i16);
-        let mut o = dst + 4;
-        let mut i = 1;
-        while i < 505 {
-            let a = self.audio.encode(sample(self, i));
-            let b = self.audio.encode(sample(self, i + 1));
-            self.set_b(o, a + (b << 4));
-            o += 1;
-            i += 2;
         }
     }
 
@@ -635,9 +592,10 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (s, d) = (src + isrc, dst + idst);
+        let mut m = Bytes(crate::bytes_mut(&mut self.mem.heap));
         for k in 0..len >> 1 {
-            let v = self.get16(s + 2 * k);
-            self.set_b(d + k, if mu { mulaw_encode(v) } else { alaw_encode(v) });
+            let v = m.get16(s + 2 * k);
+            m.set(d + k, law_encode(v, mu));
         }
     }
 
@@ -661,27 +619,88 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (s, d) = (src + isrc, dst + idst);
+        let mut m = Bytes(crate::bytes_mut(&mut self.mem.heap));
+        let table = if mu { &MULAW } else { &ALAW };
         for k in 0..len.max(0) {
-            let c = self.b(s + k) as usize;
-            self.put16(d + 2 * k, if mu { MULAW[c] } else { ALAW[c] });
+            let c = m.get(s + k) as usize;
+            m.put16(d + 2 * k, table[c]);
         }
     }
+}
 
+/// Samples as the converters walk them.
+impl Bytes<'_> {
     /// An `int16_t` read as the C's `ldrsh` does on the ARM7TDMI: from
     /// an odd address the core loads the one byte there, sign-extended.
+    #[inline(always)]
     fn get16(&self, at: i32) -> i16 {
         if at & 1 != 0 {
-            return self.b(at) as i8 as i16;
+            return self.get(at) as i8 as i16;
         }
-        (self.b(at) as u16 | (self.b(at + 1) as u16) << 8) as i16
+        (self.get(at) as u16 | (self.get(at + 1) as u16) << 8) as i16
     }
 
     /// An `int16_t` written as the C's `strh` does on the ARM7TDMI: the
     /// low bit of the address ignored.
+    #[inline(always)]
     fn put16(&mut self, at: i32, v: i16) {
         let at = at & !1;
-        self.set_b(at, v as u8);
-        self.set_b(at + 1, (v >> 8) as u8);
+        self.set(at, v as u8);
+        self.set(at + 1, (v >> 8) as u8);
+    }
+}
+
+/// A 256-byte ADPCM block: its first sample and step index, then 252
+/// bytes of two nibbles. The 505 samples go to `dst` if there is one.
+fn decode_block(m: &mut Bytes, audio: &mut Audio, src: i32, dst: Option<i32>) {
+    let s0 = m.get(src) as i32 | (m.get(src + 1) as i32) << 8;
+    // The step index is a 16-bit word of which only the low byte counts
+    // (the C's `StepIndex` is a byte).
+    audio.decode_init(s0, m.get(src + 2) as i32);
+    if let Some(d) = dst {
+        m.put16(d, s0 as i16);
+    }
+    // A nibble at a time, the low one first, its byte read once: the
+    // first sample written may land on the next byte of a source the
+    // destination overlaps.
+    let mut c = 0;
+    for n in 0..504 {
+        c = if n & 1 == 0 {
+            m.get(src + 4 + n / 2) as u32
+        } else {
+            c >> 4
+        };
+        let v = audio.decode(c & 15);
+        if let Some(d) = dst {
+            m.put16(d + 2 + 2 * n, v);
+        }
+    }
+}
+
+/// `adpcmencode`: 505 16-bit samples to a 256-byte block.
+fn encode_block(m: &mut Bytes, audio: &mut Audio, src: i32, dst: i32) {
+    let sample = |m: &Bytes, i: i32| m.get16(src + 2 * i);
+    let s1 = sample(m, 0);
+    let s2 = sample(m, 1);
+    audio.predicted = s1;
+    let delta = (s2 as i32 - s1 as i32).abs().min(32767);
+    let mut index = 0;
+    // The C walks the table unchecked; 32767 is its last entry.
+    while (STEPS[index] as u32) < delta as u32 {
+        index += 1;
+    }
+    audio.step_index = index as u8;
+    m.put16(dst, s1);
+    m.put16(dst + 2, index as i16);
+    // A nibble at a time, the low one first, written with the high one.
+    let mut low = 0;
+    for n in 0..504 {
+        let v = audio.encode(sample(m, 1 + n));
+        if n & 1 == 0 {
+            low = v;
+        } else {
+            m.set(dst + 4 + n / 2, low + (v << 4));
+        }
     }
 }
 

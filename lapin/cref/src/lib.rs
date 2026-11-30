@@ -680,20 +680,20 @@ pub fn run_both(world: impl Fn() -> World, bytecode: &[u8], turns: usize) -> Out
 /// Fail on the first difference between a run of the C machine and one
 /// of the Rust machine.
 pub fn assert_same(c: &Outcome, r: &Outcome) {
-    let (cc, rc) = (
-        String::from_utf8_lossy(&c.world.console),
-        String::from_utf8_lossy(&r.world.console),
-    );
+    let (cc, rc) = (&c.world.console, &r.world.console);
     if cc != rc {
-        let at = cc
-            .chars()
-            .zip(rc.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
+        // Bytes, not characters: a console may hold binary strings.
+        let at = cc.iter().zip(rc).take_while(|(a, b)| a == b).count();
+        let around = |s: &[u8]| {
+            String::from_utf8_lossy(
+                &s[at.saturating_sub(200).min(s.len())..(at + 200).min(s.len())],
+            )
+            .into_owned()
+        };
         panic!(
-            "consoles differ at {at}:\nC:    {:?}\nRust: {:?}",
-            &cc[at.saturating_sub(200).min(cc.len())..(at + 200).min(cc.len())],
-            &rc[at.saturating_sub(200).min(rc.len())..(at + 200).min(rc.len())]
+            "consoles differ at byte {at}:\nC:    {:?}\nRust: {:?}",
+            around(cc),
+            around(rc)
         );
     }
     for (i, (a, b)) in c.world.log.iter().zip(&r.world.log).enumerate() {

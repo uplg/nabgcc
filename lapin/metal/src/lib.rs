@@ -543,14 +543,8 @@ impl<'m, H: Host> Vm<'m, H> {
     #[inline(never)]
     fn short(&self, off: i32) -> i32 {
         let bytes = self.bytes();
-        let o = off as usize;
-        // One check for both bytes; at the edge of the memory, the slow
-        // way, byte by byte.
-        if o < bytes.len() - 1 {
-            bytes[o] as i32 | (bytes[o + 1] as i32) << 8
-        } else {
-            self.b(off) as i32 | (self.b(off.wrapping_add(1)) as i32) << 8
-        }
+        let b = |o: i32| bytes.get(o as usize).copied().unwrap_or(0) as i32;
+        b(off) | b(off.wrapping_add(1)) << 8
     }
 
     /// `loaderGetInt`.
@@ -558,7 +552,8 @@ impl<'m, H: Host> Vm<'m, H> {
     fn int32(&self, off: i32) -> i32 {
         let bytes = self.bytes();
         let o = off as usize;
-        // One check for the four bytes, as `short` for two.
+        // One check for the four bytes; at the edge of the memory, the
+        // slow way, as two shorts.
         if o < bytes.len() - 3 {
             i32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
         } else {
@@ -599,10 +594,10 @@ impl<'m, H: Host> Vm<'m, H> {
         // outside its memory all the way, is restarted by its watchdog
         // long before.
         let len = len.min(2 * 4 * VMEM_LENGTH as i32);
+        let mut m = Bytes(bytes_mut(&mut self.mem.heap));
         let mut i = 0;
         while i < len {
-            let v = self.b(src.wrapping_add(i));
-            self.set_b(dst.wrapping_add(i), v);
+            m.set(dst.wrapping_add(i), m.get(src.wrapping_add(i)));
             i += 1;
             // Slow, this way, and up to 1.6 MB: fed now and then, where
             // the C clears the watchdog before each instruction and
@@ -691,6 +686,28 @@ unsafe fn copy_forward(heap: *mut i32, d: usize, s: usize, l: usize) {
         while i < l {
             *p.add(d + i) = *p.add(s + i);
             i += 1;
+        }
+    }
+}
+
+/// The machine's memory a byte at a time, for the loops that walk it in
+/// the order the C does (a destination may overlap its source), every
+/// access inline: outside the memory, reads give zero and writes are
+/// dropped, as [`Vm::b`] and [`Vm::set_b`] have it. Through those two,
+/// out of line, a sample cost the sound converters ten to twenty times
+/// the C's time.
+pub(crate) struct Bytes<'a>(pub(crate) &'a mut [u8]);
+
+impl Bytes<'_> {
+    #[inline(always)]
+    pub(crate) fn get(&self, at: i32) -> u8 {
+        self.0.get(at as usize).copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn set(&mut self, at: i32, v: u8) {
+        if let Some(b) = self.0.get_mut(at as usize) {
+            *b = v;
         }
     }
 }
