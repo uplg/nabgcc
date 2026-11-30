@@ -18,3 +18,11 @@ rcgen = "0.14.10"
 ring = "0.17.14"
 # The reference packer of the boot bytecode's format (core/src/upkr.rs).
 upkr = "0.2.3"
+# Reviewed implementations to check lapin's own against, on the host
+# only (tests/differential.rs): never in the firmware.
+p256 = { version = "0.14.0", features = ["ecdh", "ecdsa"] }
+aes-gcm = "0.11.1"
+ccm = "0.6.1"
+aes = "0.9.4"
+sha2 = "0.11.3"
+hkdf = "0.13.0"
