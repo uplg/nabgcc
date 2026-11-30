@@ -19,6 +19,8 @@ smoltcp = { version = "0.14.0", default-features = false, features = ["std", "me
 # tests/tls.rs: real TLS servers for lapin's TLS client.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14.10"
+# tests/keys.rs: programs signed as a server signs them.
+p256 = { version = "0.14.0", features = ["ecdsa"] }
 
 [profile.dev]
 opt-level = 2
