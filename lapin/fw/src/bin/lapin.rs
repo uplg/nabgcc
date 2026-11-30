@@ -7,7 +7,9 @@
 use core::mem::MaybeUninit;
 
 use lapin_core::rng::Pool;
+use lapin_core::tls::Tls;
 use lapin_core::wifi::{Mode, State, Station};
+use lapin_fw::host::natives::SLOTS;
 use lapin_fw::host::{Board, SCAN_RESULTS};
 use lapin_fw::wifi::rt2573::Stick;
 use lapin_fw::{board, clock, codec, ears, first, i2c, timer, uart, watchdog};
@@ -42,6 +44,8 @@ static mut FRAME: [u8; 2400] = [0; 2400];
 static mut SCAN: [ScanResult; SCAN_RESULTS] = [lapin_fw::host::SCAN_NONE; SCAN_RESULTS];
 #[unsafe(link_section = ".xram_high.inbox")]
 static mut INBOX: [u8; lapin_fw::inbox::SIZE] = [0; lapin_fw::inbox::SIZE];
+#[unsafe(link_section = ".xram_high.tls")]
+static mut TLS: [Tls; SLOTS] = [const { Tls::new() }; SLOTS];
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
@@ -52,7 +56,7 @@ extern "C" fn main() -> ! {
     codec::init();
     ears::init();
     uart::init();
-    uart::write(b"lapin 0.1\n");
+    uart::write(b"lapin 0.2\n");
     start_report();
 
     let mut vm = machine();
@@ -179,7 +183,7 @@ fn start_report() {
 fn machine() -> Vm<'static, Board> {
     // SAFETY: each of these is taken once, here, before anything else
     // can reach it.
-    let (station, frame, scan, stick_slot, memory, inbox) = unsafe {
+    let (station, frame, scan, stick_slot, memory, inbox, tls) = unsafe {
         (
             (*(&raw mut STATION)).write(Station::new()),
             &mut *(&raw mut FRAME),
@@ -188,6 +192,8 @@ fn machine() -> Vm<'static, Board> {
             &mut *(&raw mut STICK),
             &mut *(&raw mut MEMORY),
             &mut *(&raw mut INBOX),
+            // Cleared in place by `Board::new`.
+            &mut *(&raw mut TLS),
         )
     };
 
@@ -199,6 +205,6 @@ fn machine() -> Vm<'static, Board> {
     // The Wi-Fi stick comes up in the first turn of the main loop, as
     // in the C firmware: the bytecode starts at once, and sees the
     // network broken until then.
-    let host = Board::new(stick_slot, station, pool, frame, scan, inbox);
+    let host = Board::new(stick_slot, station, pool, frame, scan, inbox, tls);
     Vm::new(host, memory)
 }

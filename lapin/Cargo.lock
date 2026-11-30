@@ -290,6 +290,7 @@ dependencies = [
  "lapin-p256",
  "nabemu",
  "rcgen",
+ "ring",
  "rustls",
 ]
 

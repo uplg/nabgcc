@@ -315,6 +315,34 @@ impl Tls {
         }
     }
 
+    /// Back to free, in place: what a buffer held is left there, unread
+    /// (a new `Tls` is 37 KB, too big to build on the rabbit's stack
+    /// and copy).
+    pub fn clear(&mut self) {
+        self.phase = Phase::Free;
+        self.error = 0;
+        self.released = true;
+        self.rec_len = 0;
+        self.app_at = 0;
+        self.app_len = 0;
+        self.hs_len = 0;
+        self.out_len = 0;
+        self.transcript = Sha256::new();
+        self.random = [0; 32];
+        self.scalar = [0; 8];
+        self.pins = [[0; 32]; 2];
+        self.matched = 0;
+        self.key = None;
+        self.sni_len = 0;
+        self.certificate_requested = false;
+        self.boundary = false;
+        self.handshake_secret = [0; 32];
+        self.client_hs = [0; 32];
+        self.server_hs = [0; 32];
+        self.read = None;
+        self.write = None;
+    }
+
     /// Whether [`Tls::start`] may take this one: never used, or closed
     /// or failed and released, its last bytes sent.
     pub fn free(&self) -> bool {
@@ -327,7 +355,7 @@ impl Tls {
     /// random and the scalar of our key share. False if the name is too
     /// long or the scalar zero.
     pub fn start(&mut self, server: &[u8], pins: &[[u8; 32]; 2], random: &[u8; 64]) -> bool {
-        *self = Tls::new();
+        self.clear();
         self.phase = Phase::Failed;
         self.error = -(INTERNAL_ERROR as i32);
         self.released = true;

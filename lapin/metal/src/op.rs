@@ -153,3 +153,20 @@ pub const RFIDREAD: i32 = 148;
 pub const RFIDWRITE: i32 = 149;
 pub const I2CREAD: i32 = 150;
 pub const I2CWRITE: i32 = 151;
+
+// lapin's own natives (docs/lapin-natives.md): numbered after the C
+// firmware's, unknown to it (on r3 they do nothing). The compiler learns
+// their names from lapin/natives.patch.
+pub const HMACSHA256: i32 = 152;
+pub const SHA256: i32 = 153;
+pub const CTEQ: i32 = 154;
+pub const TLSSTART: i32 = 155;
+pub const TLSPUT: i32 = 156;
+pub const TLSGET: i32 = 157;
+pub const TLSSEND: i32 = 158;
+pub const TLSRECV: i32 = 159;
+pub const TLSSTATE: i32 = 160;
+pub const TLSCLOSE: i32 = 161;
+pub const TLSPIN: i32 = 162;
+pub const KEYSSET: i32 = 163;
+pub const KEYSROTATE: i32 = 164;

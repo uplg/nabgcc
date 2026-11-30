@@ -1,7 +1,7 @@
 //! The machine's library (`src/vm/vlog.c` and `src/vm/vnet.c`): strings,
 //! numbers, the board.
 
-use crate::{Auth, Host, Motor, NIL, SYS_CBTCP, Vm, int, pnt, val};
+use crate::{Answer, Arg, Auth, Host, Motor, NIL, SYS_CBTCP, Vm, int, op, pnt, val};
 
 /// Multiplicative inverses modulo 256 of the odd bytes, for `crypt`.
 const INV8: [u8; 128] = [
@@ -661,7 +661,79 @@ impl<H: Host> Vm<'_, H> {
             }
         }
         let heap = crate::bytes(&self.mem.heap);
-        self.host.flash_firmware(clip(heap, image, len));
+        // Signed, when the firmware was given a key (`Host::signed`).
+        let from_boot = self.loaded == 0;
+        if let Some(n) = self.host.signed(clip(heap, image, len), true, from_boot) {
+            self.host.flash_firmware(clip(heap, image, n as i32));
+        }
+    }
+
+    /// One of lapin's own natives (`op::HMACSHA256` and after): its
+    /// arguments pulled as its shape says, handed to the host, its
+    /// answer pushed. Out of the machine's hot code, and small: called
+    /// a few times a second at most.
+    #[inline(never)]
+    #[optimize(size)]
+    pub(crate) fn lapin_native(&mut self, code: i32) {
+        // A string, an integer, or a part of a string (a string, an
+        // index and a length: three values on the stack).
+        const SHAPES: [&[u8]; 13] = [
+            b"SS", b"S", b"SS", b"S", b"IP", b"I", b"IP", b"I", b"I", b"I", b"IS", b"SS", b"SS",
+        ];
+        let Some(shape) = SHAPES.get((code - op::HMACSHA256) as usize) else {
+            return;
+        };
+        let count: usize = shape.iter().map(|&k| if k == b'P' { 3 } else { 1 }).sum();
+        let mut raw = [0i32; 4];
+        for slot in raw[..count].iter_mut().rev() {
+            *slot = val(self.pull());
+        }
+        // Each argument: an integer, or where its bytes are (-1: nil).
+        let mut parts = [(0u8, 0i32, 0i32); 2];
+        let mut k = 0;
+        for (part, &kind) in parts.iter_mut().zip(shape.iter()) {
+            let v = raw[k];
+            *part = if kind == b'I' {
+                (kind, v, 0)
+            } else if v == NIL {
+                (kind, -1, 0)
+            } else {
+                let size = self.size_bin(v);
+                let (mut at, mut len) = (0, size);
+                if kind == b'P' {
+                    at = raw[k + 1].clamp(0, size);
+                    len = raw[k + 2].clamp(0, size - at);
+                }
+                (kind, Self::start_bin(v) + at, len)
+            };
+            k += if kind == b'P' { 3 } else { 1 };
+        }
+        let from_boot = self.loaded == 0;
+        let heap = crate::bytes(&self.mem.heap);
+        let args: [Arg<'_>; 2] = core::array::from_fn(|i| match parts[i] {
+            (b'I', v, _) => Arg::Int(v),
+            (_, at, _) if at < 0 => Arg::Str(None),
+            (_, at, len) => Arg::Str(Some(clip(heap, at, len))),
+        });
+        let answer = self.host.lapin(code, &args[..shape.len()], from_boot);
+        let r = match answer {
+            Answer::Nil => NIL,
+            Answer::Int(i) => int(i),
+            Answer::Bytes(len) => {
+                let p = self.alloc_bin(len as i32);
+                if p < 0 {
+                    NIL
+                } else {
+                    let at = Self::start_bin(p) as usize;
+                    let heap = crate::bytes_mut(&mut self.mem.heap);
+                    if let Some(out) = heap.get_mut(at..at + len) {
+                        self.host.lapin_take(out);
+                    }
+                    pnt(p)
+                }
+            }
+        };
+        self.push(r);
     }
 }
 

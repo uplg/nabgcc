@@ -21,6 +21,7 @@ pub mod sae;
 pub mod sha1;
 pub mod sha256;
 pub mod tls;
+pub mod trust;
 pub mod wifi;
 
 /// Whether two byte strings are the same: as long as each other and

@@ -14,6 +14,7 @@
 //! asks of the board goes through [`Host`].
 
 #![no_std]
+#![feature(optimize_attribute)]
 
 #[cfg(target_endian = "big")]
 compile_error!(
@@ -265,6 +266,61 @@ pub trait Host {
     fn usb_events(&mut self) {}
     /// `rt2501_timer`, about every 200 ms of the main loop.
     fn net_timer(&mut self) {}
+
+    /// One of lapin's own natives (opcode 152 and up,
+    /// `docs/lapin-natives.md`), its arguments as the bytecode gave
+    /// them; `from_boot` when the running bytecode is the firmware's
+    /// own (none started by `bytecode` since power-on). A string answer
+    /// is its length here, its bytes then through [`Host::lapin_take`].
+    fn lapin(&mut self, _op: i32, _args: &[Arg<'_>], _from_boot: bool) -> Answer {
+        Answer::Nil
+    }
+    /// The bytes of the [`Answer::Bytes`] just given, into `out` (as
+    /// long as it said).
+    fn lapin_take(&mut self, _out: &mut [u8]) {}
+    /// A program for `bytecode` (`firmware` false) or an image for
+    /// `flashFirmware`: how many of its bytes to take (a signature
+    /// checked and cut off), or `None` to refuse it.
+    fn signed(&mut self, data: &[u8], _firmware: bool, _from_boot: bool) -> Option<usize> {
+        Some(data.len())
+    }
+    /// `bytecode` starts another program: what the old one held in the
+    /// firmware (its TLS connections) goes with it.
+    fn program_changed(&mut self) {}
+}
+
+/// An argument of one of lapin's natives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arg<'a> {
+    Int(i32),
+    /// A string, nil as `None`; with an index and a length after it in
+    /// the native's arguments, the part they name (clipped to it).
+    Str(Option<&'a [u8]>),
+}
+
+impl Arg<'_> {
+    pub fn int(&self) -> i32 {
+        match self {
+            Arg::Int(i) => *i,
+            Arg::Str(_) => 0,
+        }
+    }
+
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Arg::Str(s) => *s,
+            Arg::Int(_) => None,
+        }
+    }
+}
+
+/// What one of lapin's natives answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Nil,
+    Int(i32),
+    /// A string of this many bytes, to be taken by `lapin_take`.
+    Bytes(usize),
 }
 
 /// The machine.

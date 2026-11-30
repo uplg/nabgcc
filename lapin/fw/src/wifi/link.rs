@@ -12,7 +12,7 @@ use crate::{sync::Shared, timer, usb, watchdog};
 const AIR_MS: u32 = 15;
 
 /// What the random pool must have taken in before a draw.
-const ENOUGH: u32 = 512;
+pub(crate) const ENOUGH: u32 = 512;
 
 /// How long a frame may wait for the previous one to leave.
 const TX_WAIT_MS: u32 = 50;

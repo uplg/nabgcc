@@ -4,13 +4,18 @@
 use lapin_core::rng::Pool;
 use lapin_core::sha1;
 use lapin_core::wifi::{self, Link, Station};
-use lapin_metal::{Auth, Host, Motor, ScanResult};
+use lapin_core::tls::Tls;
+use lapin_metal::{Answer, Arg, Auth, Host, Motor, ScanResult};
 
 use crate::ears::{self, Turn};
 use crate::inbox::{self, Inbox};
 use crate::wifi::link::Radio;
 use crate::wifi::rt2573::{self, Stick};
 use crate::{board, codec, flash, i2c, led, rfid, timer, uart, usb, watchdog};
+
+#[path = "natives.rs"]
+pub mod natives;
+use natives::{Pending, SLOTS};
 
 /// How many networks a scan keeps for the bytecode. The C driver put
 /// every frame it heard on the machine's stack, as many as the heap
@@ -44,6 +49,9 @@ pub struct Board {
     stick_tried: bool,
     /// The next reading of the button says pressed, once (`press_once`).
     pressed: bool,
+    /// The bytecode's TLS connections (`natives.rs`).
+    tls: &'static mut [Tls; SLOTS],
+    pending: Pending,
 }
 
 /// Transfer errors in a row, no frame received, that make the stick
@@ -56,7 +64,7 @@ const PUMP_MS: u32 = 20;
 /// The build's name, eight characters: the boot bytecode carries the
 /// same as its `BUILD` (`lapin/boot.sh` stamps it), so the server's
 /// `b=` and this firmware's card agree.
-pub const BUILD: &[u8; 8] = b"lapin0.1";
+pub const BUILD: &[u8; 8] = b"lapin0.2";
 
 /// Where the identity card is read in the settings sector, and its
 /// length. The C firmware has plain flash there (erased, or whatever a
@@ -166,7 +174,12 @@ impl Board {
         frame: &'static mut [u8; 2400],
         scan: &'static mut [ScanResult; SCAN_RESULTS],
         inbox: &'static mut [u8; inbox::SIZE],
+        tls: &'static mut [Tls; SLOTS],
     ) -> Board {
+        // NOLOAD memory: whatever it held at power-on.
+        for t in tls.iter_mut() {
+            t.clear();
+        }
         // What `scan` holds is read only once a scan has written it.
         Board {
             stick: None,
@@ -183,6 +196,8 @@ impl Board {
             errors_at_rx: 0,
             stick_tried: false,
             pressed: false,
+            tls,
+            pending: Pending::None,
         }
     }
 
@@ -237,7 +252,18 @@ impl Board {
         }
         if work {
             self.station.poll(&mut radio);
+            self.tls_work();
         }
+    }
+
+    /// Random bytes for a key, from the pool (as the station draws its
+    /// own, `Radio::random`): nothing before the pool has had its fill.
+    fn random(&mut self, out: &mut [u8]) {
+        while self.pool.mixes() < crate::wifi::link::ENOUGH {
+            self.pool.mix(board::noise());
+        }
+        self.pool.stir(&[&timer::millis().to_le_bytes()]);
+        self.pool.fill(out);
     }
 
     /// Throw away everything received (`rt2501_setmode` does).
@@ -397,7 +423,18 @@ impl Host for Board {
     }
 
     fn settings_write(&mut self, offset: u32, data: &[u8]) {
-        flash::write_settings_at(offset as usize, data);
+        // lapin's keys are written by its natives only: a bytecode's
+        // write over them leaves them as they are, the rest written.
+        let at = offset as usize;
+        let keys = lapin_core::trust::AT..lapin_core::trust::AT + lapin_core::trust::RESERVED;
+        if natives::outside_keys(at, data.len()) {
+            flash::write_settings_at(at, data);
+            return;
+        }
+        let before = keys.start.saturating_sub(at).min(data.len());
+        flash::write_settings_at(at, &data[..before]);
+        let after = keys.end.saturating_sub(at).min(data.len());
+        flash::write_settings_at(keys.end, &data[after..]);
     }
 
     fn flash_firmware(&mut self, image: &[u8]) {
@@ -663,6 +700,22 @@ impl Host for Board {
                 self.stick_slot = Some(slot);
             }
         }
+    }
+
+    fn lapin(&mut self, op: i32, args: &[Arg<'_>], from_boot: bool) -> Answer {
+        self.native(op, args, from_boot)
+    }
+
+    fn lapin_take(&mut self, out: &mut [u8]) {
+        self.take(out);
+    }
+
+    fn signed(&mut self, data: &[u8], firmware: bool, from_boot: bool) -> Option<usize> {
+        Board::signed(self, data, firmware, from_boot)
+    }
+
+    fn program_changed(&mut self) {
+        self.tls_forget();
     }
 
     fn net_timer(&mut self) {

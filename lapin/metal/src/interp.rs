@@ -825,6 +825,18 @@ impl<H: Host> Vm<'_, H> {
             }
             BYTECODE => {
                 if self.sget(0) != NIL {
+                    // A program not signed by the key the firmware was
+                    // given is refused: `bytecode` answers nil, and the
+                    // running program goes on as if it had not asked.
+                    let program = val(self.sget(0));
+                    let size = self.size_bin(program);
+                    let heap = crate::bytes(&self.mem.heap);
+                    let program = crate::natives::clip(heap, Self::start_bin(program), size);
+                    if self.host.signed(program, false, self.loaded == 0).is_none() {
+                        self.sset(0, NIL);
+                        return Flow::Next;
+                    }
+                    self.host.program_changed();
                     let mut env = -1;
                     let p = val(self.cget(self.sys_start, SYS_ENV));
                     self.play_stop();
@@ -1138,6 +1150,7 @@ impl<H: Host> Vm<'_, H> {
                 let address = val(self.pull()) as u8;
                 self.i2c_write(address, Self::start_bin(data), len);
             }
+            HMACSHA256..=KEYSROTATE => self.lapin_native(op),
             // Unknown, or one of the opcodes this firmware never
             // implemented (udp*, tcp*): nothing happens.
             _ => {}

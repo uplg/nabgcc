@@ -632,6 +632,7 @@ const RN2: Limbs = power_of_r(2, &N);
 /// `a` and `b` below n. Signature verification only, on public numbers:
 /// built small, not constant-time (the final subtraction is a branch).
 #[inline(never)]
+#[optimize(size)]
 fn mont_mul_n(a: &Limbs, b: &Limbs) -> Limbs {
     let mut t = [0u32; 10];
     for &bi in b {
@@ -697,6 +698,7 @@ impl Verify {
     /// curve). False, and nothing started, if `r` or `s` is not in
     /// [1, n - 1].
     #[inline(never)]
+    #[optimize(size)]
     pub fn reset(&mut self, q: &Point, digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
         let (r, s) = (from_bytes(r), from_bytes(s));
         if is_zero(&r) || is_zero(&s) || !less(&r, &N) || !less(&s, &N) {
@@ -727,6 +729,8 @@ impl Verify {
 
     /// Up to `n` units of work; once done, whether the signature holds:
     /// `u1 G + u2 Q` is not infinity and its x, modulo n, is r.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn step(&mut self, n: usize) -> Option<bool> {
         let p = self.mul.step(n)?;
         let Some(first) = self.first else {
