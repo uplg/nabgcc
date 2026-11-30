@@ -14,6 +14,8 @@ libfuzzer-sys = "0.4"
 lapin-core = { path = "../core" }
 lapin-metal = { path = "../metal", features = ["walk"] }
 lapin-metal-cref = { path = "../cref", optional = true }
+# The fuzzer's TLS server signs as a real one does.
+ring = "0.17.14"
 
 [features]
 # The differential target builds the C machine (and the emulator).
@@ -50,6 +52,13 @@ bench = false
 [[bin]]
 name = "lz"
 path = "fuzz_targets/lz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls"
+path = "fuzz_targets/tls.rs"
 test = false
 doc = false
 bench = false

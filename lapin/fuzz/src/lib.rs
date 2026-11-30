@@ -9,6 +9,8 @@
 //!   (open, WEP, WPA, WPA2, WPA3, cached WPA3) and the access point
 //!   mode, fed frames, timers and the bytecode's calls;
 //! - `sae`, `ccmp`, `lz`: the parsers and ciphers on their own;
+//! - `tls`: the TLS client against a server that holds the keys
+//!   (`src/tls.rs`), its seed corpus in `seeds/tls`;
 //! - `vm`: the bytecode machine booting anything (built with `-O`: its
 //!   arithmetic wraps on purpose, as the C's does);
 //! - `vm_diff`: the Rust machine against the C one, on programs the C
@@ -16,6 +18,7 @@
 //!
 //! ```text
 //! cargo fuzz run station -- -max_total_time=600
+//! cargo fuzz run tls seeds/tls -- -max_total_time=600
 //! cargo fuzz run -O vm -- -timeout=20 -max_len=65536
 //! cargo fuzz run -O --features cref vm_diff
 //! ```
@@ -26,6 +29,7 @@
 pub mod input;
 pub mod program;
 pub mod station;
+pub mod tls;
 pub mod vm;
 
 /// Run `f`, and come back from a stop the board itself asked for

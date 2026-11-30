@@ -15,7 +15,8 @@ impl Signer {
     fn new() -> Signer {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
         Signer { pair, rng }
     }
 
@@ -25,7 +26,11 @@ impl Signer {
 
     /// r and s over SHA-256 of `message`.
     fn sign(&self, message: &[u8]) -> Vec<u8> {
-        self.pair.sign(&self.rng, message).unwrap().as_ref().to_vec()
+        self.pair
+            .sign(&self.rng, message)
+            .unwrap()
+            .as_ref()
+            .to_vec()
     }
 
     /// `body`, signed as a server appends it: r, s, the mark.
@@ -46,28 +51,53 @@ fn a_signed_program_is_taken_and_anything_else_refused() {
     let program = b"a bytecode, as clapier serves it".to_vec();
     let signed = server.seal(&program, trust::PROGRAM);
     let mut steps = 0;
-    assert_eq!(trust::check(&signed, &key, trust::PROGRAM, &mut || steps += 1), Some(program.len()));
+    assert_eq!(
+        trust::check(&signed, &key, trust::PROGRAM, &mut || steps += 1),
+        Some(program.len())
+    );
     // Fed between steps of twelve units: two multiplications of 78.
     assert_eq!(steps, 13);
     // Not as a firmware image: the mark is signed.
-    assert_eq!(trust::check(&signed, &key, trust::FIRMWARE, &mut || {}), None);
+    assert_eq!(
+        trust::check(&signed, &key, trust::FIRMWARE, &mut || {}),
+        None
+    );
     let mut relabelled = signed.clone();
     let n = relabelled.len();
     relabelled[n - 4..].copy_from_slice(trust::FIRMWARE);
-    assert_eq!(trust::check(&relabelled, &key, trust::FIRMWARE, &mut || {}), None);
+    assert_eq!(
+        trust::check(&relabelled, &key, trust::FIRMWARE, &mut || {}),
+        None
+    );
     // A byte changed anywhere.
     for i in [0, program.len() - 1, program.len() + 3, program.len() + 40] {
         let mut bad = signed.clone();
         bad[i] ^= 1;
-        assert_eq!(trust::check(&bad, &key, trust::PROGRAM, &mut || {}), None, "byte {i}");
+        assert_eq!(
+            trust::check(&bad, &key, trust::PROGRAM, &mut || {}),
+            None,
+            "byte {i}"
+        );
     }
     // Another server's key; unsigned; too short.
-    assert_eq!(trust::check(&signed, &Signer::new().key(), trust::PROGRAM, &mut || {}), None);
-    assert_eq!(trust::check(&program, &key, trust::PROGRAM, &mut || {}), None);
-    assert_eq!(trust::check(b"LPRG", &key, trust::PROGRAM, &mut || {}), None);
+    assert_eq!(
+        trust::check(&signed, &Signer::new().key(), trust::PROGRAM, &mut || {}),
+        None
+    );
+    assert_eq!(
+        trust::check(&program, &key, trust::PROGRAM, &mut || {}),
+        None
+    );
+    assert_eq!(
+        trust::check(b"LPRG", &key, trust::PROGRAM, &mut || {}),
+        None
+    );
     // An empty program, signed, is a program of nothing.
     let empty = server.seal(b"", trust::PROGRAM);
-    assert_eq!(trust::check(&empty, &key, trust::PROGRAM, &mut || {}), Some(0));
+    assert_eq!(
+        trust::check(&empty, &key, trust::PROGRAM, &mut || {}),
+        Some(0)
+    );
 }
 
 fn statement(generation: u32, pins: [[u8; 32]; 2], program: &[u8; 64]) -> Vec<u8> {
@@ -97,14 +127,20 @@ fn a_rotation_signed_by_the_key_held() {
     // Replayed: the generation does not rise.
     assert_eq!(trust::rotate(&next, &st, &old.sign(&st), &mut || {}), None);
     let same = statement(1, [[2; 32], [3; 32]], &new.key());
-    assert_eq!(trust::rotate(&now, &same, &old.sign(&same), &mut || {}), None);
+    assert_eq!(
+        trust::rotate(&now, &same, &old.sign(&same), &mut || {}),
+        None
+    );
     // A key off the curve.
     let mut bad_key = new.key();
     bad_key[63] ^= 1;
     let st = statement(5, [[2; 32], [0; 32]], &bad_key);
     assert_eq!(trust::rotate(&now, &st, &old.sign(&st), &mut || {}), None);
     // No program key held: nothing to sign a rotation with.
-    let bare = Keys { program: [0; 64], ..now };
+    let bare = Keys {
+        program: [0; 64],
+        ..now
+    };
     let st = statement(9, [[2; 32], [0; 32]], &new.key());
     assert_eq!(trust::rotate(&bare, &st, &old.sign(&st), &mut || {}), None);
 }

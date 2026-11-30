@@ -68,7 +68,8 @@ impl Board {
                 Answer::Bytes(32)
             }
             CTEQ => {
-                let same = matches!((bytes(0), bytes(1)), (Some(a), Some(b)) if lapin_core::same(a, b));
+                let same =
+                    matches!((bytes(0), bytes(1)), (Some(a), Some(b)) if lapin_core::same(a, b));
                 Answer::Int(same as i32)
             }
             TLSSTART => Answer::Int(self.tls_start(bytes(0).unwrap_or(&[]))),
@@ -120,7 +121,11 @@ impl Board {
                 t.write(data.unwrap_or(&[])) as i32
             }),
             TLSGET | TLSRECV => {
-                let n = if op == TLSGET { t.output().len() } else { t.read().len() };
+                let n = if op == TLSGET {
+                    t.output().len()
+                } else {
+                    t.read().len()
+                };
                 if n == 0 {
                     return Answer::Nil;
                 }
@@ -221,7 +226,11 @@ impl Board {
     /// `Host::signed`: what of a program or image to take.
     #[inline(never)]
     pub(super) fn signed(&mut self, data: &[u8], firmware: bool, from_boot: bool) -> Option<usize> {
-        let mark = if firmware { trust::FIRMWARE } else { trust::PROGRAM };
+        let mark = if firmware {
+            trust::FIRMWARE
+        } else {
+            trust::PROGRAM
+        };
         // Its signature cut off where it has one.
         let bare = match data.len().checked_sub(trust::TRAILER) {
             Some(n) if data[data.len() - 4..] == *mark => n,

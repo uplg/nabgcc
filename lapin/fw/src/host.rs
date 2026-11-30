@@ -3,8 +3,8 @@
 
 use lapin_core::rng::Pool;
 use lapin_core::sha1;
-use lapin_core::wifi::{self, Link, Station};
 use lapin_core::tls::Tls;
+use lapin_core::wifi::{self, Link, Station};
 use lapin_metal::{Answer, Arg, Auth, Host, Motor, ScanResult};
 
 use crate::ears::{self, Turn};

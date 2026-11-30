@@ -119,7 +119,12 @@ pub fn parse_key(text: &[u8]) -> Option<[u8; 64]> {
 /// Whether `signature` (r then s) over `digest` is `key`'s, the
 /// multiplications in steps with `between` called after each (the
 /// firmware feeds its watchdog there).
-pub fn verify(key: &[u8; 64], digest: &[u8; 32], signature: &[u8], between: &mut dyn FnMut()) -> bool {
+pub fn verify(
+    key: &[u8; 64],
+    digest: &[u8; 32],
+    signature: &[u8],
+    between: &mut dyn FnMut(),
+) -> bool {
     let (Some(point), Ok(r), Ok(s)) = (
         Point::from_bytes(key),
         <[u8; 32]>::try_from(&signature[..32]),
@@ -142,7 +147,12 @@ pub fn verify(key: &[u8; 64], digest: &[u8; 32], signature: &[u8], between: &mut
 /// A signed program or image: `body`, r, s, then `mark` ([`PROGRAM`] or
 /// [`FIRMWARE`]), signed by `key` over SHA-256(body || mark). The body's
 /// length if the signature holds.
-pub fn check(data: &[u8], key: &[u8; 64], mark: &[u8; 4], between: &mut dyn FnMut()) -> Option<usize> {
+pub fn check(
+    data: &[u8],
+    key: &[u8; 64],
+    mark: &[u8; 4],
+    between: &mut dyn FnMut(),
+) -> Option<usize> {
     let body = data.len().checked_sub(TRAILER)?;
     if data[data.len() - 4..] != *mark {
         return None;
@@ -160,7 +170,12 @@ pub const STATEMENT: usize = 4 + 4 + 64 + 64;
 /// `signature` (r then s, over SHA-256 of the statement) hold under the
 /// program key of `now`, raise its generation, and name a program key
 /// that is a point of the curve.
-pub fn rotate(now: &Keys, statement: &[u8], signature: &[u8], between: &mut dyn FnMut()) -> Option<Keys> {
+pub fn rotate(
+    now: &Keys,
+    statement: &[u8],
+    signature: &[u8],
+    between: &mut dyn FnMut(),
+) -> Option<Keys> {
     if statement.len() != STATEMENT || signature.len() != 64 || statement[..4] != *b"LKEY" {
         return None;
     }
@@ -208,9 +223,18 @@ mod tests {
         // Off the curve, a bad prefix, compressed, a wrong length, not hex.
         let mut off = g;
         off[63] ^= 1;
-        assert_eq!(parse_key(std::format!("04{}", crate::tests_hex(&off)).as_bytes()), None);
-        assert_eq!(parse_key(std::format!("05{}", crate::tests_hex(&g)).as_bytes()), None);
-        assert_eq!(parse_key(std::format!("02{}", crate::tests_hex(&g[..32])).as_bytes()), None);
+        assert_eq!(
+            parse_key(std::format!("04{}", crate::tests_hex(&off)).as_bytes()),
+            None
+        );
+        assert_eq!(
+            parse_key(std::format!("05{}", crate::tests_hex(&g)).as_bytes()),
+            None
+        );
+        assert_eq!(
+            parse_key(std::format!("02{}", crate::tests_hex(&g[..32])).as_bytes()),
+            None
+        );
         assert_eq!(parse_key(&full.as_bytes()[..128]), None);
         assert_eq!(parse_pin(&[b'g'; 64]), None);
         assert_eq!(parse_pin(&[b'a'; 64]), Some([0xAA; 32]));
