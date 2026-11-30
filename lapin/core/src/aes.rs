@@ -21,16 +21,20 @@ const SBOX: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
-/// The inverse S-box, made from the S-box when the firmware is built.
-const INV_SBOX: [u8; 256] = {
-    let mut t = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        t[SBOX[i] as usize] = i as u8;
-        i += 1;
+/// The inverse S-box at `b`: where the S-box holds `b`, every entry
+/// read and the one kept by a mask, the time the same whatever the
+/// byte. For the key unwrap only (a few blocks a handshake), where a
+/// table of its own cost 256 bytes of the flash.
+fn inv_sbox(b: u8) -> u8 {
+    let mut found = 0u8;
+    for (i, &s) in SBOX.iter().enumerate() {
+        let d = s ^ b;
+        // All ones when d is zero.
+        let m = ((d as u32).wrapping_sub(1) >> 8) as u8;
+        found |= i as u8 & m;
     }
-    t
-};
+    found
+}
 
 /// Times x in GF(2^8), the reduction applied by a mask: Thumb has no
 /// conditional instructions, a test of the top bit would be a branch
@@ -88,8 +92,8 @@ impl Aes {
     /// Decryption, for the key unwrap only: a few blocks per handshake,
     /// so it is built from the forward steps. Mixing the columns four
     /// times, or shifting the rows four times, gives the block back:
-    /// three times is the inverse. The S-box is undone by a table, in
-    /// the same time whatever the byte.
+    /// three times is the inverse. The S-box is undone by a masked scan
+    /// of it (`inv_sbox`), in the same time whatever the byte.
     pub fn decrypt(&self, block: &mut Block) {
         let s = block;
         for r in (1..11).rev() {
@@ -103,7 +107,7 @@ impl Aes {
                 shift_rows(s);
             }
             for b in s.iter_mut() {
-                *b = INV_SBOX[*b as usize];
+                *b = inv_sbox(*b);
             }
         }
         add(s, &self.rounds[0]);
