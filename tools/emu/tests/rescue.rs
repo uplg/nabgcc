@@ -366,7 +366,9 @@ fn the_rescue_core_checks_the_application_quickly() {
     to_the_application(&mut m, 1000);
     let ms = m.soc.cycles as f64 * 1000.0 / nabemu::soc::CLOCK_HZ as f64;
     eprintln!("power-on → the application: {ms:.2} ms");
-    assert!(ms < 35.0, "power-on → the application: {ms:.2} ms");
+    // The CRC grows with the application (0.33 ms a KB): 36.6 ms for one
+    // that fills its 104 KB, as lapin 0.2 nearly does.
+    assert!(ms < 37.0, "power-on → the application: {ms:.2} ms");
     assert_eq!(m.events, []);
 }
 

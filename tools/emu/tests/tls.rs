@@ -221,7 +221,8 @@ fn run(
         if sound_from.is_some_and(|f| now > f) {
             r.low = r.low.min(codec.buffered);
         }
-        let done = r.data_at.is_some_and(|t| now > t + 300) || r.last_state().is_some_and(|s| s < 0);
+        let done =
+            r.data_at.is_some_and(|t| now > t + 300) || r.last_state().is_some_and(|s| s < 0);
         if done || r.start.is_some_and(|s| now > s + until) || now > 120_000 {
             break;
         }

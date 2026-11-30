@@ -1599,8 +1599,11 @@ const GOALS: &[(&str, Goal)] = &[
     // r3 88 ms.
     ("crypt of 100 KB", Goal::Under(100.0)),
     // Still behind r3, held to what it takes now.
-    ("open: power-on → boot bytecode running", Goal::Under(150.0)),
-    ("WPA2: power-on → boot bytecode running", Goal::Under(150.0)),
+    // lapin 0.2 unpacks its boot bytecode with upkr's coder, 3 KB
+    // smaller and 130 ms slower than the LZSS before (88 ms then), the
+    // owner's choice for the room: the budget moved with it.
+    ("open: power-on → boot bytecode running", Goal::Under(300.0)),
+    ("WPA2: power-on → boot bytecode running", Goal::Under(300.0)),
     // The PMK derivation: SHA-1 without the library's division.
     ("setup: settings sent → answer", Goal::Ahead(5000.0)),
     // The tag's programming waited out after the bytecode's answer.
