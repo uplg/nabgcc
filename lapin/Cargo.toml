@@ -20,7 +20,7 @@ overflow-checks = false
 # alone is built for speed. Measured on the emulated rabbit, this takes
 # a scalar multiplication from 980 ms to a third of that.
 [profile.release.package.lapin-p256]
-opt-level = "z"
+opt-level = 2
 
 # The machine is built for speed: at "s" or "z" its hot loop takes five
 # times as long, for 160 bytes saved.

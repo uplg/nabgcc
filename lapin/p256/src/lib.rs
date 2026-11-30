@@ -62,6 +62,7 @@ pub fn to_bytes(n: &Limbs) -> [u8; 32] {
 
 /// Whether `a < b`: the borrow out of `a - b`, every limb looked at
 /// whatever the numbers.
+#[optimize(size)]
 pub const fn less(a: &Limbs, b: &Limbs) -> bool {
     // The whole difference kept, or the optimiser makes the borrow a
     // comparison that stops at the first limb that differs.
@@ -136,6 +137,7 @@ pub fn sub_mod(a: &Limbs, b: &Limbs, m: &Limbs) -> Limbs {
 /// Bring any 256-bit number below `m` (for the two moduli used here,
 /// both above 2^255, one subtraction is enough), without a branch.
 #[inline(never)]
+#[optimize(size)]
 pub fn reduce(a: &Limbs, m: &Limbs) -> Limbs {
     let (diff, borrow) = sub_raw(a, m);
     pick(a, &diff, mask(borrow))
@@ -186,7 +188,6 @@ const R2: Limbs = power_of_r(2, &P);
 /// it; it is a residual leak, small against the noise of a radio
 /// exchange, and is accepted.
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
-#[optimize(speed)]
 #[inline(never)]
 fn mont_mul(a: &Limbs, b: &Limbs) -> Limbs {
     let mut t = [0u32; 10];
@@ -262,6 +263,7 @@ impl Fe {
 
     /// From a plain number, reduced modulo p first.
     #[inline(never)]
+    #[optimize(size)]
     pub fn new(n: &Limbs) -> Fe {
         Fe(mont_mul(&reduce(n, &P), &R2))
     }
@@ -341,6 +343,7 @@ impl Fe {
         self.mul(self)
     }
 
+    #[optimize(size)]
     fn pow(&self, exponent: &Limbs) -> Fe {
         let mut result = Fe::one();
         for i in (0..256).rev() {
@@ -354,6 +357,7 @@ impl Fe {
 
     /// The inverse, or zero for zero (Fermat: `a^(p-2)`).
     #[inline(never)]
+    #[optimize(size)]
     pub fn invert(&self) -> Fe {
         let mut e = P;
         e[0] -= 2;
@@ -361,6 +365,7 @@ impl Fe {
     }
 
     /// Whether the element is a square (zero counts as one).
+    #[optimize(size)]
     pub fn is_square(&self) -> bool {
         // Euler: a^((p-1)/2) is 1 for squares, p-1 otherwise.
         let mut e = P;
@@ -372,6 +377,7 @@ impl Fe {
 
     /// A square root, if there is one. p is 3 mod 4: `a^((p+1)/4)`.
     #[inline(never)]
+    #[optimize(size)]
     pub fn sqrt(&self) -> Option<Fe> {
         let (root, found) = self.sqrt_masked();
         (found != 0).then_some(root)
@@ -380,6 +386,7 @@ impl Fe {
     /// `a^((p+1)/4)`, and all ones if it is a square root of `a`, zero
     /// otherwise: for callers that must not branch on the answer.
     #[inline(never)]
+    #[optimize(size)]
     pub fn sqrt_masked(&self) -> (Fe, u32) {
         // p + 1 still fits in 256 bits.
         let (p1, _) = add_raw(&P, &[1, 0, 0, 0, 0, 0, 0, 0]);
@@ -395,6 +402,7 @@ fn shift_right(a: &Limbs) -> Limbs {
 
 /// `x^3 - 3x + b`, the right-hand side of the curve equation.
 #[inline(never)]
+#[optimize(size)]
 pub fn curve_rhs(x: &Fe) -> Fe {
     let three = Fe::from_u32(3);
     x.square().mul(x).sub(&three.mul(x)).add(&Fe(B_MONT))
@@ -428,6 +436,7 @@ impl Point {
 
     /// A point from affine coordinates; `None` if it is not on the curve.
     #[inline(never)]
+    #[optimize(size)]
     pub fn from_affine(x: &Fe, y: &Fe) -> Option<Point> {
         (y.square().equal_mask(&curve_rhs(x)) != 0).then(|| Point {
             x: *x,
@@ -492,7 +501,6 @@ impl Point {
     /// (additions and subtractions correct by masks, the product
     /// reduces by one), so the time does not depend on the points; but
     /// see `mont_mul` for what the ARM7's multiplier does.
-    #[optimize(speed)]
     pub fn add(&self, o: &Point) -> Point {
         let b = Fe(B_MONT);
         let triple = |v: &Fe| v.add(v).add(v);
@@ -594,7 +602,6 @@ impl Mul {
 
     /// Up to `n` units of work (a table entry, or a digit: four
     /// doublings and an addition); the product once done.
-    #[optimize(speed)]
     pub fn step(&mut self, n: usize) -> Option<Point> {
         let mut n = n;
         while n > 0 && self.entries > 0 {
