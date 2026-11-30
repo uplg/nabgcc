@@ -585,7 +585,7 @@ impl Tls {
             // (one at a time, on the stack would be too big: moved in
             // place instead, after it is handled).
             let result = self.message(len);
-            self.hs.copy_within(4 + len..self.hs_len, 0);
+            crate::shift(&mut self.hs, 4 + len..self.hs_len, 0);
             self.hs_len -= 4 + len;
             if let Err(alert) = result {
                 return self.fail(alert);
@@ -607,7 +607,8 @@ impl Tls {
         let body = &self.hs[4..end];
         match (self.phase, self.hs[0]) {
             (Phase::ServerHello, 2) => {
-                let share = server_hello(body)?;
+                let mut share = [0u8; 64];
+                server_hello(body, &mut share)?;
                 let point = Point::from_bytes(&share).ok_or(ILLEGAL_PARAMETER)?;
                 self.transcript.update(&self.hs[..end]);
                 self.mul.reset(&point, &self.scalar);
@@ -829,7 +830,7 @@ impl Tls {
     /// The first `n` bytes of the output were sent.
     pub fn sent(&mut self, n: usize) {
         let n = n.min(self.out_len);
-        self.out.copy_within(n..self.out_len, 0);
+        crate::shift(&mut self.out, n..self.out_len, 0);
         self.out_len -= n;
     }
 
@@ -895,8 +896,8 @@ fn extensions(mut list: Reader<'_>) -> Result<(), u8> {
     Ok(())
 }
 
-/// A ServerHello's body: the server's key share, x then y.
-fn server_hello(body: &[u8]) -> Result<[u8; 64], u8> {
+/// A ServerHello's body: the server's key share, x then y, into `xy`.
+fn server_hello(body: &[u8], xy: &mut [u8; 64]) -> Result<(), u8> {
     let mut r = Reader { b: body };
     if r.number(2)? != 0x0303 {
         return Err(PROTOCOL_VERSION);
@@ -946,7 +947,8 @@ fn server_hello(body: &[u8]) -> Result<[u8; 64], u8> {
     if other {
         return Err(UNSUPPORTED_EXTENSION);
     }
-    Ok(share.ok_or(MISSING_EXTENSION)?.try_into().unwrap())
+    xy.copy_from_slice(share.ok_or(MISSING_EXTENSION)?);
+    Ok(())
 }
 
 /// A Certificate's body: well formed, and in its first entry a P-256

@@ -53,7 +53,7 @@ fn nonce_and_aad(frame: &[u8], hlen: usize, pn: u64, aad: &mut [u8; 32]) -> ([u8
 /// `frame` must have `OVERHEAD` bytes of room; returns the new length.
 pub fn protect(tk: &[u8; 16], key_id: u8, pn: u64, frame: &mut [u8], len: usize) -> usize {
     let hlen = header_len(frame);
-    frame.copy_within(hlen..len, hlen + HEADER);
+    crate::shift(frame, hlen..len, hlen + HEADER);
     let p = pn.to_le_bytes();
     frame[hlen..hlen + HEADER].copy_from_slice(&[
         p[0],
@@ -111,7 +111,7 @@ pub fn unprotect(tk: &[u8; 16], frame: &mut [u8]) -> Option<(usize, u64)> {
     if !constant_eq(&tag, &mic) {
         return None;
     }
-    frame.copy_within(body, hlen);
+    crate::shift(frame, body, hlen);
     frame[1] &= !0x40;
     Some((len - OVERHEAD, pn))
 }

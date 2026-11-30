@@ -66,6 +66,7 @@ impl Pool {
 
     /// Fill `out`; the pool moves on, so that what came out cannot be
     /// found again from the pool's later state.
+    #[inline(never)]
     pub fn fill(&mut self, out: &mut [u8]) {
         let mut acc = [0u8; 32];
         for (chunk, w) in acc.as_chunks_mut::<4>().0.iter_mut().zip(self.acc) {

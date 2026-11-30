@@ -24,6 +24,22 @@ pub mod tls;
 pub mod trust;
 pub mod wifi;
 
+/// `buf.copy_within(from, to)`, a byte at a time: the library's memmove
+/// takes 714 bytes of flash, and the few moves here are short or rare.
+#[inline(never)]
+pub fn shift(buf: &mut [u8], from: core::ops::Range<usize>, to: usize) {
+    let n = from.end - from.start;
+    if to <= from.start {
+        for i in 0..n {
+            buf[to + i] = buf[from.start + i];
+        }
+    } else {
+        for i in (0..n).rev() {
+            buf[to + i] = buf[from.start + i];
+        }
+    }
+}
+
 /// Whether two byte strings are the same: as long as each other and
 /// equal in every byte, all of them looked at, the time depending on
 /// the lengths only (the secret is never in the length here: a tag or
