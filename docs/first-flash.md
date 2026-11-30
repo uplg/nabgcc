@@ -1,9 +1,55 @@
 # The first flash of lapin on a rabbit
 
-Over the air, from the C firmware (r3) the rabbit runs, as any update
-clapier sends: no JTAG anywhere. Nothing here happens without Léonard's
+The README's walkthrough is the short of it: the rabbit's own update
+page, from any firmware. This is the long of it: what happens in the
+flash at each moment, what a power cut costs there, and the other way
+in, which the first rabbit took.
+
+**By the update page** (setup mode, http://192.168.0.1/u.htm), the
+firmware that runs writes the whole image itself, from the first
+sector, its watchdog unfed: item 6 below. It ends on lapin with the
+flash's typical timings (the old firmware writes it all) and with the
+manual's slowest (it is bitten past the rescue core, which finishes
+from the external RAM), from Violet's firmware of 2006 as from the C
+firmware of this repository (`tools/emu/tests/update_page.rs`).
+
+**Over the air**, from the C firmware (r3) the rabbit runs, as any update
+clapier sends: no JTAG anywhere. Garenne has the C firmware write the
+rescue core alone, half a second unfed instead of two: the rest of this
+page. Nothing here happens without Léonard's
 go. Measurements on Garen, if any are wanted, are made from the running
 C firmware with a bytecode, and only with his yes.
+
+## Done once: Garen, 2026-11-30
+
+The procedure below, with no console attached. `fwcheck` verified the
+image, `fw` sent it, and the rabbit was back on clapier 39 s later with
+no rescue network in between: step 4's expected course, so the external
+RAM does keep the image across r3's watchdog reset. Then, the same
+night, two updates of lapin by lapin (back in 9 s each), and the rescue
+core alone offered and refused with nothing written.
+
+What it taught, now in the procedure:
+
+- **Know which firmware runs before and after.** lapin carried r3's
+  boot bytecode and sent the server the same `b=`; the setup network
+  has the same name under both. Since `lapin0.1` the build names itself
+  (`b=lapin0.1`) and `garenne-ctl --ip <rabbit> lapin` returns the
+  firmware's identity card, or `no identity card` from the C firmware.
+- **Know which garenne the rabbit runs.** Garen ran a build of another
+  branch than the release; `garenne-ctl ping` gives the version, the
+  server's log the size of the `bc.jsp` it served.
+- **The setup network proves nothing.** "NabaztagXX" comes after 2 s of
+  the button under both firmwares; the rescue network takes the button
+  down for 21.5 s from power-on, or the core's own gesture.
+- **WPA3 took a second look.** The access point, a Freebox, offers it
+  in an RSN override element only (the card's `over=0100` beside
+  `akm=0004`), and lapin first joined with WPA2. It reads the override
+  elements since (`lapin/core/src/wifi.rs`, RSN overriding), and the
+  card then said `link=wpa3 sel=1 held=1`: the first WPA3 link on a
+  real stick, the frames protected by the firmware itself. Still to be
+  told by a rabbit: the rescue network and both gestures, the console's
+  lines, the update page from Violet's firmware.
 
 ## What is settled in the emulator
 
@@ -262,6 +308,10 @@ read on the console (115200 baud) or to watch:
    (under r3, any press garenne reacts to): the rescue network writes
    an image only at a press of it, and the core's own way in is a
    gesture on it.
+   Ask the rabbit what it runs: `garenne-ctl --ip <rabbit> ping` (the
+   garenne) and `lapin` (the firmware: `no identity card` is the C
+   firmware, or a garenne before 0.15, which answers `err unknown
+   command`).
 2. `cd lapin && ./build.sh`: it makes `target/lapin-full.bin` and
    prints how much of the flash it leaves free. Run
    `tools/emu/tests/first_flash.rs` on that build, with the garenne
@@ -278,8 +328,11 @@ read on the console (115200 baud) or to watch:
 4. Expected: the console says `secours: image found in RAM`, the rescue
    core writes the application (about 2 s, one restart), then lapin
    starts (its bytecode, then the network); within a minute the rabbit
-   is on its network and asks clapier for garenne. From then on
-   clapier sends lapin `lapin-full.bin` as any update.
+   is on its network and asks clapier for garenne (`b=lapin0.1` in the
+   request). From then on clapier sends lapin `lapin-full.bin` as any
+   update. `garenne-ctl --ip <rabbit> lapin` must answer a line that
+   opens on `LAPN`: the firmware's identity card, with what its link
+   runs on.
 
    Once lapin runs, prove the way back, once: power off, then on with
    the button held 20 seconds (longer than the setup's 2 and the

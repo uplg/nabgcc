@@ -3,6 +3,7 @@
 A firmware for the Nabaztag:tag written in Rust, to replace the C one
 in this repository. It is developed against the emulator in
 `../tools/emu`: nothing goes to a real rabbit before it passes there.
+It runs on one since 2026-11-30.
 
     ./build.sh                                      # needs a nightly toolchain
     (cd ../tools/emu && cargo run --release -- ../../lapin/target/thumbv4t-none-eabi/release/lapin)
@@ -24,10 +25,20 @@ point, on the host.
 
 `lapin`, the firmware, does what the C firmware does: it brings the
 board up, starts the USB host and the Wi-Fi stick, then runs the boot
-bytecode (the one the r3 release carries, `fw/src/boot.bc`) on the
+bytecode (`fw/src/boot.bc`: the C firmware's, compiled by `./boot.sh`
+with lapin's name for its `BUILD`, and a setup page that says "WPA2 /
+WPA3" and which networks offer WPA3; `./boot.sh --check` shows that
+nothing else differs from r3's) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 115.8 KB of the 124 KB, rescue core included, the
-boot bytecode's 27.6 KB included.
+firmware's drivers and its 802.11 station. 117.8 KB of the 124 KB, rescue core included, the
+boot bytecode's 27.7 KB included.
+
+A bytecode that reads the end of the settings sector (96 bytes at
+0xF00) gets the firmware's identity card, a line of text: the build and
+what the Wi-Fi link runs on (`Board::card`, `fw/src/host.rs`). Garenne
+returns it to `garenne-ctl lapin`. Nobody reads a rabbit's console: it
+is how one knows, from where the rabbit sits, that lapin runs and
+whether its link is WPA3.
 
 It passes the emulator's acceptance tests, the ones written for the C
 firmware (`NABEMU_FIRMWARE=lapin`, see `tools/emu/README.md`): boot,
@@ -118,4 +129,8 @@ start and writes the application (`docs/first-flash.md`).
 
 ## What is left
 
-The real rabbit.
+On the real rabbit, WPA3 runs (a Freebox, which keeps it in an RSN
+override element: `over=` and `sel=` in the identity card). Not yet
+exercised there: the rescue network and its two button gestures, the
+update page from Violet's firmware, and the console's lines, which
+nobody has read (`../docs/first-flash.md`).
