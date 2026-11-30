@@ -991,8 +991,15 @@ fn certificate_verify(body: &[u8]) -> Result<([u8; 32], [u8; 32]), u8> {
     if r.number(2)? != 0x0403 {
         return Err(ILLEGAL_PARAMETER);
     }
-    let mut sig = r.vector(2)?;
+    let sig = r.vector(2)?;
     r.end()?;
+    signature(sig.b)
+}
+
+/// An ECDSA signature as DER (SEQUENCE of two INTEGERs, strictly
+/// encoded): its r and s.
+pub fn signature(der_bytes: &[u8]) -> Result<([u8; 32], [u8; 32]), u8> {
+    let mut sig = Reader { b: der_bytes };
     let mut seq = der(&mut sig, 0x30)?;
     sig.end()?;
     let rr = integer(&mut seq)?;
@@ -1023,7 +1030,12 @@ fn integer(r: &mut Reader<'_>) -> Result<[u8; 32], u8> {
         [0, b, ..] => b & 0x80 != 0,
         _ => true,
     };
-    let v = if v.len() == 33 { &v[1..] } else { v };
+    // 33 bytes only for a zero in front of a top bit set (which
+    // `minimal` checked): any other first byte is a number past 2^256.
+    let v = match v {
+        [0, rest @ ..] if rest.len() == 32 => rest,
+        _ => v,
+    };
     if !minimal || v.len() > 32 {
         return Err(DECODE_ERROR);
     }
