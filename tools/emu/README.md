@@ -36,7 +36,7 @@ Two examples show both sides of a link:
 | Access points (`air`) | beacons, probes, open and shared-key authentication, association, WPA and WPA2 pre-shared-key handshakes, group key renewal, replay checks, hidden networks, WPA3 (SAE by hunting and pecking or hash-to-element, anti-clogging tokens, key management 8, protected management frames, SA Query, BIP for broadcasts, integrity group key renewal), WPA2/WPA3 transition; timers and thresholds as hostapd's defaults |
 | A phone joining the rabbit in setup mode (`visitor`) | open association, DHCP client, HTTP client |
 | A WPA3 station written from the standard (`supplicant`) | what the next firmware has to do; the access point's opposite number in tests |
-| Wired network (`lan`) | DHCP, DNS, HTTP server, UDP capture and injection |
+| Wired network (`lan`) | DHCP, DNS, HTTP server, UDP capture and injection; a port relayed to a TCP server on this machine (`Lan::relay`); frames of the local EtherType 0x88b5 handed to a test as they come (`Lan::local`, `Lan::send_local`) |
 
 MP3 is not decoded to samples: the browser page hands the frames to
 the browser. What the stick does with the key index of a frame
@@ -135,6 +135,8 @@ real chip reports in that case has not been checked.
 | `tests/xram_code.rs` | native code run from the external RAM against the flash, ARM and Thumb, at each SRAM timing |
 | `tests/vm_profile.rs` | by hand (`-- --ignored --nocapture`): where lapin's time goes, by Metal opcode and by function, waits on the external RAM apart |
 | `tests/lapin.rs` | what only the Rust firmware in `../../lapin` has, when it is built: its banner, the radios it refuses, WPA3 on the ARM7 timed against the watchdog, the wait after a power cut, the interpreter's speed against the C one's |
+| `tests/tls.rs` | lapin 0.2's TLS on the emulated rabbit against rustls and OpenSSL's `s_server` (`tests/tls/probe.mtl`, carried over raw frames): the handshake's time, a stream in full records, the sound through both, a wrong pin, a tampered record, a TLS 1.2 server, a handshake cut short |
+| `tests/keys.rs` | lapin 0.2's keys: signed programs taken and others refused, the setup page setting and forgetting the keys, a downloaded program unable to |
 
 The tests that run a firmware run lapin, the Rust one (build it first
 with `lapin/build.sh`), and CI runs them all on it. They were written

@@ -6,15 +6,47 @@ emulator's unless a line says otherwise.
 
 ## Worth knowing
 
-**Flash budget.** 124 KB below the settings sector. lapin takes 117.8
-KB (120 588 bytes, lapin-full.bin), the boot bytecode's 27.7 KB
-included, packed to 16 KB (`lapin/core/src/lz.rs`, unpacked into the
-machine's memory at every start: that compression stays, it saves the
-flash itself), and the rescue core's 20 KB (20 012 bytes used of its
-20 472): 6 388 bytes left. The first flash no longer bounds the
-application: r3 writes the core's five sectors whatever the
-application's size, and the core writes the rest. The curve and the
-machine are built at opt-level 2 for speed (about 7 KB between them).
+**Flash budget.** 124 KB below the settings sector. lapin 0.2 takes
+123.6 KB (126 524 bytes, lapin-full.bin): 452 bytes left.
+
+It includes:
+- the rescue core's 20 KB (20 012 bytes used of its 20 472, frozen);
+- the boot bytecode's 24.9 KB, packed to 13.9 KB in upkr's format
+  (`lapin/core/src/upkr.rs`). It is unpacked into the machine's memory
+  at every start (131 ms on the emulated rabbit, against 20 for the
+  LZSS of 0.1) and checked there against the CRC-32 of what was packed.
+  A mismatch is a failed start.
+- the Wi-Fi stick's 8051 program, packed the same way (1 017 bytes for
+  1 600), unpacked into the external RAM before each load and checked
+  there.
+
+Where the room for TLS came from, measured (lapin 0.1 left 5 692
+bytes):
+
+| What | Bytes freed |
+|---|---|
+| the boot's factory test and the recording and WAV helpers only it used (approved; `selftest` does those checks) | about 1 800 |
+| frame pointers omitted (`fw/thumbv4t-none-eabi.json`, the builtin target but for that; rust-lang/rust#157163) | 2 660 |
+| upkr instead of LZSS for the boot bytecode | about 3 000 |
+| the stick's program packed | 236 |
+| G.711 tables computed | 1 024 |
+| AES's inverse S-box built when needed | 256 |
+| no memmove | 760 |
+| the curve's cold functions at opt "s" | 360 |
+| the keys block checked by SHA-256 rather than its own CRC | about 100 |
+
+Against that, lapin 0.2 adds about 16 KB:
+- TLS (state machine, records, GCM, CCM, ECDSA, the key schedule):
+  about 11 KB;
+- the trust code;
+- the natives' glue;
+- the setup page's keys card;
+- stepping the records and the signature check.
+
+The first flash no longer bounds the application: r3 writes the core's
+five sectors whatever the application's size, and the core writes the
+rest. The curve and the machine are built at opt-level 2 for speed.
+`docs/lapin-tls-audit.md` has what TLS adds.
 
 **Speed.** The interpreter outruns the C one: 1.0 s against 1.7 s on a
 loop of 500 000 opcodes, 0.68 s against 1.26 s on `fib 20`

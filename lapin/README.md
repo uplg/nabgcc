@@ -30,8 +30,19 @@ with lapin's name for its `BUILD`, and a setup page that says "WPA2 /
 WPA3" and which networks offer WPA3; `./boot.sh --check` shows that
 nothing else differs from r3's) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 117.8 KB of the 124 KB, rescue core included, the
-boot bytecode's 27.7 KB included.
+firmware's drivers and its 802.11 station. 123.6 KB of the 124 KB,
+rescue core included, the boot bytecode's 24.9 KB included.
+
+lapin 0.2 adds:
+- TLS 1.3 for the bytecode's connections, the server known by a pinned
+  key;
+- HMAC-SHA256 and SHA-256 natives;
+- programs and firmware images that must be signed by a key given at
+  setup;
+- a card on the setup page to set the keys and to forget them.
+
+`../docs/lapin-natives.md` is its interface; `../docs/lapin-tls-audit.md`
+says what is checked, how it is tested, and what is not done.
 
 A bytecode that reads the end of the settings sector (96 bytes at
 0xF00) gets the firmware's identity card, a line of text: the build and
