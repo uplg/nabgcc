@@ -13,8 +13,22 @@ use crate::sync::Shared;
 use crate::usb::{self, ADDRESS, PACKET};
 use crate::{timer, watchdog};
 
-/// The program the stick's own 8051 runs, loaded at each power-on.
-static FIRMWARE: &[u8; 1600] = include_bytes!("rt2573.bin");
+/// The program the stick's own 8051 runs, loaded at each power-on:
+/// `rt2573.bin`, packed in the flash by `build.rs` (upkr's format, as
+/// the boot bytecode), 1017 bytes for 1600; unpacked into the external
+/// RAM before each load, and checked there against the CRC-32 of the
+/// original.
+static FIRMWARE_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rt2573.upkr"));
+const FIRMWARE_CRC: u32 = include!(concat!(env!("OUT_DIR"), "/rt2573_crc.rs"));
+const FIRMWARE_LEN: usize = 1600;
+
+/// Where it is unpacked.
+struct Unpacked(UnsafeCell<[u8; FIRMWARE_LEN]>);
+// SAFETY: used by `Stick::come_up` alone, from the main loop, never
+// from an interrupt: one reference at a time.
+unsafe impl Sync for Unpacked {}
+#[unsafe(link_section = ".xram.rt2573")]
+static UNPACKED: Unpacked = Unpacked(UnsafeCell::new([0; FIRMWARE_LEN]));
 
 const FIRMWARE_BASE: u16 = 0x0800;
 const SHARED_KEYS: u16 = 0x1000;
@@ -444,7 +458,13 @@ impl Stick {
             calibration_in: CALIBRATION_PERIOD,
             r94: BBP_R94_DEFAULT,
         };
-        s.write_words(FIRMWARE_BASE, FIRMWARE)?;
+        // SAFETY: see `Unpacked`; nothing else holds it now.
+        let firmware = unsafe { &mut *UNPACKED.0.get() };
+        let n = lapin_core::upkr::unpack(FIRMWARE_PACKED, firmware);
+        if n != FIRMWARE_LEN || crate::boot::crc32(firmware) != FIRMWARE_CRC {
+            return Err(Error::NotReady);
+        }
+        s.write_words(FIRMWARE_BASE, firmware)?;
         // Run it. Its answer may be slow (Linux gives it a second, as
         // every request has here) or lost: as the C, carry on, the waits
         // below tell whether the stick runs.
