@@ -50,8 +50,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "lz"
-path = "fuzz_targets/lz.rs"
+name = "upkr"
+path = "fuzz_targets/upkr.rs"
 test = false
 doc = false
 bench = false

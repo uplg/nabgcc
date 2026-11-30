@@ -16,3 +16,5 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 rcgen = "0.14.10"
 # Signatures made as a server makes them, for the trust checks' tests.
 ring = "0.17.14"
+# The reference packer of the boot bytecode's format (core/src/upkr.rs).
+upkr = "0.2.3"

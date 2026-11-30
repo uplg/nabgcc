@@ -14,7 +14,6 @@ pub mod ccmp;
 pub mod crc;
 pub mod gcm;
 mod hash;
-pub mod lz;
 pub mod md5;
 pub mod rng;
 pub mod sae;
@@ -22,6 +21,7 @@ pub mod sha1;
 pub mod sha256;
 pub mod tls;
 pub mod trust;
+pub mod upkr;
 pub mod wifi;
 
 /// `buf.copy_within(from, to)`, a byte at a time: the library's memmove

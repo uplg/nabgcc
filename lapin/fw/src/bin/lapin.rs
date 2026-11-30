@@ -20,10 +20,12 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     lapin_fw::panicked()
 }
 
-/// The bytecode every rabbit starts with, as the r3 firmware carries it,
-/// packed (`build.rs`): unpacked at power-on straight into the
-/// machine's memory, where it runs.
-static BOOT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.lz"));
+/// The bytecode every rabbit starts with, packed (`build.rs`, upkr's
+/// format, `lapin_core::upkr`): unpacked at power-on straight into the
+/// machine's memory, where it runs, and checked there against the CRC-32
+/// of what was packed.
+static BOOT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.upkr"));
+const BOOT_CRC: u32 = include!(concat!(env!("OUT_DIR"), "/boot_crc.rs"));
 const BOOT_LEN: usize = 24986;
 
 // NOLOAD sections, all of them (common.x): the initialisers below are
@@ -143,9 +145,18 @@ extern "C" fn main() -> ! {
 /// Start the boot bytecode, from its first instruction.
 #[inline(never)]
 fn start_bytecode(vm: &mut Vm<'static, Board>) {
-    // All of it comes out: build.rs unpacks it once to be sure.
+    // All of it comes out: build.rs unpacks it once to be sure, and the
+    // rabbit checks what it got. A boot bytecode that does not check (a
+    // flash gone bad under a CRC that held, a decoder the compiler got
+    // wrong) is not run: a restart that counts as failed, and after
+    // three the rescue core.
     vm.boot_with(BOOT_LEN, |memory| {
-        lapin_core::lz::unpack(BOOT_PACKED, memory)
+        let n = lapin_core::upkr::unpack(BOOT_PACKED, memory);
+        if n != BOOT_LEN || lapin_fw::boot::crc32(memory) != BOOT_CRC {
+            uart::write(b"lapin: boot bytecode damaged\n");
+            watchdog::reset_now();
+        }
+        n
     });
 }
 

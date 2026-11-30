@@ -39,3 +39,5 @@ lapin-metal = { path = "../metal" }
 
 [build-dependencies]
 lapin-core = { path = "../core" }
+# The boot bytecode's packer (core/src/upkr.rs), on the build machine only.
+upkr = "0.2.3"

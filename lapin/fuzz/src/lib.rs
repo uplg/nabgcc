@@ -8,7 +8,8 @@
 //! - `station`: the 802.11 station in every state of a connection
 //!   (open, WEP, WPA, WPA2, WPA3, cached WPA3) and the access point
 //!   mode, fed frames, timers and the bytecode's calls;
-//! - `sae`, `ccmp`, `lz`: the parsers and ciphers on their own;
+//! - `sae`, `ccmp`, `upkr`: the parsers, ciphers and the boot's
+//!   decoder on their own;
 //! - `tls`: the TLS client against a server that holds the keys
 //!   (`src/tls.rs`), its seed corpus in `seeds/tls`;
 //! - `vm`: the bytecode machine booting anything (built with `-O`: its
