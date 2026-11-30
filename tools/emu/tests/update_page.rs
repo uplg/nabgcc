@@ -3,10 +3,10 @@
 //! a phone or a computer joins it and posts the `.sim` to
 //! http://192.168.0.1/u.htm. Whatever runs then writes the whole image
 //! itself, from the first sector, its watchdog unfed: RedoXyde's nabgcc
-//! of 2018 as the C firmware of this repository. (Violet's own firmware
-//! is not tried here: `Nab0013.01ca89.sim` is the nabgcc of February
-//! 2018, as its banner says, and no image of Violet's is in the
-//! repository.)
+//! of 2018 as the C firmware of this repository, and Violet's own
+//! firmware before them (tried when its image is in `artifacts/`:
+//! `common::violet`; `Nab0013.01ca89.sim` is the nabgcc of February
+//! 2018, as its banner says).
 //!
 //! It ends on lapin either way. With the flash's typical timings the old
 //! firmware writes it all in time. With the manual's slowest it is bitten
@@ -61,6 +61,14 @@ fn lapin_posted_to(from: &str) {
 #[test]
 fn from_the_nabgcc_of_2018() {
     lapin_posted_to("Nab0013.01ca89.sim");
+}
+
+/// From the firmware the rabbits left the factory with.
+#[test]
+fn from_violets_own_firmware() {
+    if common::violet().is_some() {
+        lapin_posted_to(common::VIOLET);
+    }
 }
 
 #[test]

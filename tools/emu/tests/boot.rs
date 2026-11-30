@@ -65,7 +65,8 @@ fn boots_finds_its_wifi_stick_and_scans() {
 
 #[test]
 fn blank_configuration_is_written_to_the_last_flash_sector() {
-    let mut m = under_test();
+    // The sector as erased: a rabbit that never ran (`newly_flashed`).
+    let mut m = common::newly_flashed(&nabemu::testing::image());
     assert!(m.soc.flash[0x1F000..].iter().all(|&b| b == 0xFF));
     m.run_until_ms(1000);
     assert!(m.soc.flash_programs > 0);
@@ -85,7 +86,7 @@ fn blank_configuration_is_written_to_the_last_flash_sector() {
     // The default server URL is the first thing in the configuration.
     assert!(m.soc.flash[0x1F000..].starts_with(b"r.nabaztag.com/vl\0"));
     // Nothing below the configuration sector was touched.
-    let fresh = under_test();
+    let fresh = common::newly_flashed(&nabemu::testing::image());
     assert_eq!(m.soc.flash[..0x1F000], fresh.soc.flash[..0x1F000]);
 }
 

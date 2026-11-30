@@ -42,6 +42,8 @@ pub struct Board {
     /// The stick was looked for once, at the first turn of the main
     /// loop; after that it comes and goes with the port's events.
     stick_tried: bool,
+    /// The next reading of the button says pressed, once (`press_once`).
+    pressed: bool,
 }
 
 /// Transfer errors in a row, no frame received, that make the stick
@@ -180,7 +182,15 @@ impl Board {
             rx_seen: 0,
             errors_at_rx: 0,
             stick_tried: false,
+            pressed: false,
         }
+    }
+
+    /// Have the bytecode read the button pressed, at its next reading
+    /// only: the boot bytecode reads it first thing when it starts, and
+    /// goes to its setup mode if it is (`set master=button2`).
+    pub fn press_once(&mut self) {
+        self.pressed = true;
     }
 
     /// The stick has stopped delivering what it receives, or the USB
@@ -310,7 +320,7 @@ impl Host for Board {
     }
 
     fn button(&mut self) -> u8 {
-        board::button() as u8
+        (core::mem::take(&mut self.pressed) || board::button()) as u8
     }
 
     fn adc(&mut self) -> u8 {
@@ -391,6 +401,11 @@ impl Host for Board {
     }
 
     fn flash_firmware(&mut self, image: &[u8]) {
+        // Taken over the network it is on: the settings work, and the
+        // new application is not to doubt them (`first.rs`).
+        if self.station.mode == wifi::Mode::Managed && self.station.state == wifi::State::Run {
+            crate::first::reached_by_the_next(image);
+        }
         flash::write_firmware(image)
     }
 

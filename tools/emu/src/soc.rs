@@ -230,8 +230,11 @@ impl FlashRules {
         self.command_until = u64::MAX;
     }
 
-    fn erased(&mut self, sector: usize) {
-        if self.blank & 1 << sector != 0 {
+    /// `held`: the sector held something other than ones. One the rules
+    /// took for blank that does was written from outside the board (a
+    /// programmer's settings, a test's), which is a write all the same.
+    fn erased(&mut self, sector: usize, held: bool) {
+        if self.blank & 1 << sector != 0 && !held {
             self.breach("a sector erased twice with nothing written between");
         }
         self.blank |= 1 << sector;
@@ -1503,10 +1506,11 @@ impl Soc {
             (EraseUnlock1, 0x0AAA8, 0x55) => EraseUnlock2,
             (EraseUnlock2, _, 0x30) => {
                 let start = off & !(SECTOR - 1);
+                let held = self.flash[start..start + SECTOR].iter().any(|&b| b != 0xFF);
                 self.flash[start..start + SECTOR].fill(0xFF);
                 self.flash_erases += 1;
                 self.flash_sector_erases[start / SECTOR % 32] += 1;
-                self.flash_rules.erased(start / SECTOR);
+                self.flash_rules.erased(start / SECTOR, held);
                 self.flash_ctl.busy_until = self.cycles + CLOCK_HZ * self.flash_erase_ms / 1000;
                 self.flash_ctl.started = true;
                 Idle

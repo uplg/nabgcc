@@ -7,11 +7,11 @@
 use core::mem::MaybeUninit;
 
 use lapin_core::rng::Pool;
-use lapin_core::wifi::{Mode, Station};
+use lapin_core::wifi::{Mode, State, Station};
 use lapin_fw::host::{Board, SCAN_RESULTS};
 use lapin_fw::wifi::rt2573::Stick;
-use lapin_fw::{board, clock, codec, ears, i2c, timer, uart, watchdog};
-use lapin_metal::{Memory, ScanResult, Vm};
+use lapin_fw::{board, clock, codec, ears, first, i2c, timer, uart, watchdog};
+use lapin_metal::{Host, Memory, ScanResult, Vm};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -56,10 +56,21 @@ extern "C" fn main() -> ! {
     start_report();
 
     let mut vm = machine();
-    // All of it comes out: build.rs unpacks it once to be sure.
-    vm.boot_with(BOOT_LEN, |memory| {
-        lapin_core::lz::unpack(BOOT_PACKED, memory)
-    });
+    // A newly written application that has not reached its server yet
+    // opens the setup network by itself: at once when the settings
+    // name no network, else after a minute as a station without a
+    // link, or a minute with one and no bytecode from its server
+    // (`first.rs`).
+    let mut first = first::pending();
+    if first && first::no_network() {
+        uart::write(b"lapin: first start, no network set: setup\n");
+        vm.host.press_once();
+    }
+    start_bytecode(&mut vm);
+    // For a first start: since when the stick has been a station (or
+    // since the start), or has held its link, once it has one.
+    let mut waiting_since = timer::millis();
+    let mut linked = false;
     let mut confirmed = false;
     // Since when the stick has been a station (or since the start).
     let mut station_since = timer::millis();
@@ -73,6 +84,38 @@ extern "C" fn main() -> ! {
         if held && timer::millis() > 20_000 {
             lapin_fw::boot::Slots::ask_rescue();
             watchdog::reset_now();
+        }
+        if first {
+            let station = &vm.host.station;
+            let up = station.state == State::Run;
+            if vm.loaded != 0 {
+                // Its server sent a bytecode and it runs: the settings
+                // work, all of them.
+                first::reached();
+                first = false;
+            } else if station.mode == Mode::Master {
+                waiting_since = timer::millis();
+                linked = false;
+            } else if up && !linked {
+                // The link is up: a minute more, for the server.
+                waiting_since = timer::millis();
+                linked = true;
+            } else if timer::since(waiting_since) > first::WAIT_MS {
+                // The bytecode again, from its start, the button read
+                // pressed: its setup mode.
+                uart::write(if up {
+                    b"lapin: first start, no server: setup\n".as_slice()
+                } else {
+                    b"lapin: first start, no link: setup\n".as_slice()
+                });
+                // A link it holds is let go first: the bytecode waits
+                // for an idle stick before it makes it an access point.
+                vm.host.net_set_mode(0, None, 0);
+                vm.host.press_once();
+                start_bytecode(&mut vm);
+                waiting_since = timer::millis();
+                linked = false;
+            }
         }
         // The server reached (the boot bytecode started the bytecode it
         // sent): the application is well, the rescue core can forget
@@ -91,6 +134,15 @@ extern "C" fn main() -> ! {
             }
         }
     }
+}
+
+/// Start the boot bytecode, from its first instruction.
+#[inline(never)]
+fn start_bytecode(vm: &mut Vm<'static, Board>) {
+    // All of it comes out: build.rs unpacks it once to be sure.
+    vm.boot_with(BOOT_LEN, |memory| {
+        lapin_core::lz::unpack(BOOT_PACKED, memory)
+    });
 }
 
 /// How long a start may go without reaching its server, its stick a

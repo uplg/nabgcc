@@ -261,7 +261,9 @@ fn every_driver_does_its_job() {
     let Some(image) = lapin_target("selftest-full.bin") else {
         return;
     };
-    let mut m = machine(&image);
+    // Its settings sector as erased: the self-test writes it and puts
+    // it back.
+    let mut m = common::newly_flashed(&image);
     let mut tag = Tag::new(UID);
     tag.blocks[8] = *b"miam";
     m.soc.board.rfid.tags.push(tag);

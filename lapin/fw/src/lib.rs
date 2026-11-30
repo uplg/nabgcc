@@ -11,6 +11,7 @@ pub mod boot;
 pub mod clock;
 pub mod codec;
 pub mod ears;
+pub mod first;
 pub mod flash;
 pub mod host;
 pub mod i2c;

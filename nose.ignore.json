@@ -384,6 +384,11 @@
       "family_id": "281d43bd22a98904",
       "reason": "Two station tests that each bring a keyed link to the same point before the frames of their own; three shared lines, and a helper for them would hide what each test sets up.",
       "owner": "lapin"
+    },
+    {
+      "family_id": "07ec0d853baa4694",
+      "reason": "Two unit tests of the station that share only their scaffolding (a station that runs, frames put in, a state asserted): what each proves is its own.",
+      "owner": "lapin"
     }
   ]
 }

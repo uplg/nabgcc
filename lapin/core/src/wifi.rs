@@ -1185,6 +1185,14 @@ impl Station {
         }
         self.security = Security::Open;
         self.soft = None;
+        // Nothing of a network joined before stays: its keys would open
+        // or refuse what the visitors of this one send in clear.
+        let none = [0u8; 8];
+        for slot in 0..4 {
+            link.set_key(slot, HwCipher::None, &[], &none, &none);
+        }
+        self.gtk_set = 0;
+        self.ap_keyed = false;
         self.rateset = 1;
         self.txrate = 1;
         self.lowest_txrate = 1;

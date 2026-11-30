@@ -62,6 +62,21 @@ pub fn r3() -> Vec<u8> {
     artifact("Nab-wpa23-gtk-r3.sim")
 }
 
+/// Violet's own firmware, the IAR build with its boot bytecode 0.0.0.12
+/// (`Hardware/Outils/DemoFichiers/Boot/boot_v12.sim` of the sources
+/// Violet published), when a copy is in `artifacts/`: it is not in the
+/// repository, and the tests that want it skip without it, whatever
+/// `NABEMU_REQUIRE_IMAGES` says.
+pub const VIOLET: &str = "Violet-boot-v12.sim";
+pub fn violet() -> Option<Vec<u8>> {
+    let path = format!("{}/../../artifacts/{VIOLET}", env!("CARGO_MANIFEST_DIR"));
+    let found = std::fs::read(&path).ok();
+    if found.is_none() {
+        eprintln!("skipped: no {path}");
+    }
+    found
+}
+
 /// A file of lapin's build (`lapin/build.sh`), when it is there: it
 /// needs a nightly toolchain, and the tests that want it are skipped
 /// without it (or fail, with `NABEMU_REQUIRE_IMAGES`:
@@ -157,8 +172,25 @@ pub fn garenne_log(m: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// A board flashed with `image`, not started.
+/// A board flashed with `image`, not started. A lapin there has held
+/// a link before, as a rabbit long in use: the last word of its
+/// settings sector says so (`lapin/fw/src/first.rs`), and it never
+/// opens its setup network by itself. [`newly_flashed`] is the rabbit
+/// that just took the image.
 pub fn machine(image: &[u8]) -> Machine {
+    let mut m = newly_flashed(image);
+    let app = &m.soc.flash[RESCUE..RESCUE + 12];
+    if app[..4] == *b"LAPA" {
+        let crc: [u8; 4] = app[8..].try_into().unwrap();
+        let settings = nabemu::config::OFFSET;
+        m.soc.flash[settings + 4092..settings + 4096].copy_from_slice(&crc);
+    }
+    m
+}
+
+/// A board flashed with `image`, not started, its settings sector as
+/// erased: a lapin there is at its first start.
+pub fn newly_flashed(image: &[u8]) -> Machine {
     Machine::from_file(image).0
 }
 
