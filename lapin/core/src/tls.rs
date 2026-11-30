@@ -2,7 +2,10 @@
 //! version, one cipher suite (TLS_AES_128_GCM_SHA256), one group
 //! (secp256r1), one signature scheme (ecdsa_secp256r1_sha256), and the
 //! server authenticated by a public key the rabbit was given at setup
-//! (pinned), not by a chain of certificates.
+//! (pinned: the SHA-256 of its SubjectPublicKeyInfo, as HPKP's
+//! pin-sha256), not by a chain of certificates. The server may show its
+//! key as a raw public key (RFC 7250, which the client offers first) or
+//! inside an X.509 certificate.
 //!
 //! Sans-IO: the caller owns the TCP connection. It hands over the bytes
 //! it received ([`Tls::input`]), sends what [`Tls::output`] holds, reads
@@ -19,15 +22,16 @@
 //!   session id echoed, no extension that was not asked for; a
 //!   HelloRetryRequest is refused (`handshake_failure`): the client
 //!   offers one group and its share already;
-//! - its EncryptedExtensions: nothing but an empty server_name or a
-//!   supported_groups list;
-//! - its Certificate: well formed, at least one entry, and the pinned
-//!   key's SubjectPublicKeyInfo (P-256, uncompressed) appears in the
-//!   first entry's bytes. Nothing else of the certificate is parsed:
-//!   no names, dates, issuers or extensions. That the key is in the
-//!   certificate is a check of configuration, not of security;
+//! - its EncryptedExtensions: nothing but an empty server_name, a
+//!   supported_groups list, or the certificate type chosen among ours;
+//! - its Certificate: well formed, at least one entry, and in the first
+//!   entry's bytes a P-256 SubjectPublicKeyInfo (uncompressed point)
+//!   whose SHA-256 is the pin: the whole entry for a raw public key,
+//!   somewhere inside for a certificate. Nothing else of a certificate
+//!   is parsed: no names, dates, issuers, extensions or signatures. The
+//!   key found is the one the next message must be signed with;
 //! - its CertificateVerify: ecdsa_secp256r1_sha256, a strict DER
-//!   signature, valid under the pinned key over the transcript. This is
+//!   signature, valid under that key over the transcript. This is
 //!   what authenticates the server;
 //! - its Finished: the HMAC over the transcript, compared in constant
 //!   time.
@@ -93,9 +97,8 @@ pub const PEER_ALERT: i32 = 256;
 /// SHA-256("HelloRetryRequest"), the random of a HelloRetryRequest.
 const RETRY: [u8; 8] = [0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11];
 
-/// A P-256 SubjectPublicKeyInfo up to the point itself (RFC 5480): the
-/// pinned key is looked for in the certificate as these bytes, then
-/// 0x04 and its 64.
+/// A P-256 SubjectPublicKeyInfo up to the point itself (RFC 5480): what
+/// is pinned is the SHA-256 of these bytes, 0x04 and the point's 64.
 const SPKI_P256: [u8; 26] = [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
     0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
@@ -252,8 +255,13 @@ pub struct Tls {
     scalar: p256::Limbs,
     mul: Mul,
     verify: Verify,
-    pin: Option<Point>,
-    pin_bytes: [u8; 64],
+    /// SHA-256 of the server's SubjectPublicKeyInfo: the current key's,
+    /// and the next one's during a rotation (zeros: none).
+    pins: [[u8; 32]; 2],
+    /// Which of the two the server's key was.
+    matched: usize,
+    /// The server's key, once found in its Certificate.
+    key: Option<Point>,
     sni: [u8; 64],
     sni_len: usize,
     certificate_requested: bool,
@@ -292,8 +300,9 @@ impl Tls {
             scalar: [0; 8],
             mul: Mul::IDLE,
             verify: Verify::IDLE,
-            pin: None,
-            pin_bytes: [0; 64],
+            pins: [[0; 32]; 2],
+            matched: 0,
+            key: None,
             sni: [0; 64],
             sni_len: 0,
             certificate_requested: false,
@@ -312,12 +321,12 @@ impl Tls {
         self.released && self.out_len == 0
     }
 
-    /// Begin a connection to the server whose key is `pin` (64 bytes, x
-    /// then y), naming `server` (sent as SNI when not empty, at most 64
-    /// bytes), with 64 fresh random bytes: the ClientHello's random and
-    /// the scalar of our key share. False if the pin is not a point of
-    /// the curve, the name too long, or the scalar zero.
-    pub fn start(&mut self, server: &[u8], pin: &[u8; 64], random: &[u8; 64]) -> bool {
+    /// Begin a connection to the server whose key's SubjectPublicKeyInfo
+    /// hashes to one of `pins` (a pin of zeros is none), naming `server` (sent as SNI when not empty, at
+    /// most 64 bytes), with 64 fresh random bytes: the ClientHello's
+    /// random and the scalar of our key share. False if the name is too
+    /// long or the scalar zero.
+    pub fn start(&mut self, server: &[u8], pins: &[[u8; 32]; 2], random: &[u8; 64]) -> bool {
         *self = Tls::new();
         self.phase = Phase::Failed;
         self.error = -(INTERNAL_ERROR as i32);
@@ -326,14 +335,10 @@ impl Tls {
             &p256::from_bytes(random[32..].try_into().unwrap()),
             &p256::N,
         );
-        let Some(point) = Point::from_bytes(pin) else {
-            return false;
-        };
         if server.len() > self.sni.len() || p256::is_zero(&scalar) {
             return false;
         }
-        self.pin = Some(point);
-        self.pin_bytes = *pin;
+        self.pins = *pins;
         self.sni[..server.len()].copy_from_slice(server);
         self.sni_len = server.len();
         self.random.copy_from_slice(&random[..32]);
@@ -353,6 +358,12 @@ impl Tls {
             Phase::Failed => self.error,
             _ => HANDSHAKING,
         }
+    }
+
+    /// Which pin the server's key matched (0 the current, 1 the next),
+    /// once the connection is open.
+    pub fn pin_used(&self) -> Option<usize> {
+        matches!(self.phase, Phase::Open | Phase::Closed).then_some(self.matched)
     }
 
     /// Whether public-key work is waiting for [`Tls::work`].
@@ -582,9 +593,16 @@ impl Tls {
                 while !list.b.is_empty() {
                     let kind = list.number(2)?;
                     let data = list.vector(2)?;
-                    // Our server_name acknowledged, or the server's
-                    // groups (which it may tell; nothing to do with them).
-                    if !(kind == 0 && data.b.is_empty() || kind == 10) {
+                    // Our server_name acknowledged, the server's groups
+                    // (which it may tell; nothing to do with them), or
+                    // the certificate type it chose of the two offered.
+                    let ok = match kind {
+                        0 => data.b.is_empty(),
+                        10 => true,
+                        20 => data.b == [2] || data.b == [0],
+                        _ => false,
+                    };
+                    if !ok {
                         return Err(UNSUPPORTED_EXTENSION);
                     }
                 }
@@ -602,7 +620,9 @@ impl Tls {
                 self.certificate_requested = true;
             }
             (Phase::Certificate, 11) => {
-                certificate(body, &self.pin_bytes)?;
+                let (key, matched) = certificate(body, &self.pins)?;
+                self.key = Some(key);
+                self.matched = matched;
                 self.transcript.update(&self.hs[..end]);
                 self.phase = Phase::CertificateVerify;
             }
@@ -613,8 +633,8 @@ impl Tls {
                     b"TLS 1.3, server CertificateVerify\0",
                     &self.transcript.clone().finish(),
                 ]);
-                let pin = self.pin.as_ref().ok_or(INTERNAL_ERROR)?;
-                if !self.verify.reset(pin, &digest, &r, &s) {
+                let key = self.key.as_ref().ok_or(INTERNAL_ERROR)?;
+                if !self.verify.reset(key, &digest, &r, &s) {
                     return Err(DECRYPT_ERROR);
                 }
                 self.transcript.update(&self.hs[..end]);
@@ -661,7 +681,7 @@ impl Tls {
             return self.fail(INTERNAL_ERROR);
         };
         let n = self.sni_len;
-        let mut m = [0u8; 160 + 64];
+        let mut m = [0u8; 168 + 64];
         let mut at = 0;
         let mut put = |bytes: &[u8]| {
             m[at..at + bytes.len()].copy_from_slice(bytes);
@@ -676,13 +696,16 @@ impl Tls {
             put(&[0, 0, 0, n as u8 + 5, 0, n as u8 + 3, 0, 0, n as u8]);
             put(&self.sni[..n]);
         }
-        put(&[
-            // supported_versions: TLS 1.3.
-            0, 0x2B, 0, 3, 2, 3, 4, // supported_groups: secp256r1.
-            0, 0x0A, 0, 4, 0, 2, 0, 0x17, // signature_algorithms: ecdsa_secp256r1_sha256.
-            0, 0x0D, 0, 4, 0, 2, 4, 3, // key_share: one, secp256r1, uncompressed.
-            0, 0x33, 0, 71, 0, 69, 0, 0x17, 0, 65, 4,
-        ]);
+        // supported_versions: TLS 1.3.
+        put(&[0, 0x2B, 0, 3, 2, 3, 4]);
+        // supported_groups: secp256r1.
+        put(&[0, 0x0A, 0, 4, 0, 2, 0, 0x17]);
+        // signature_algorithms: ecdsa_secp256r1_sha256.
+        put(&[0, 0x0D, 0, 4, 0, 2, 4, 3]);
+        // server_certificate_type (RFC 7250): a raw public key, or X.509.
+        put(&[0, 0x14, 0, 3, 2, 2, 0]);
+        // key_share: one, secp256r1, uncompressed.
+        put(&[0, 0x33, 0, 71, 0, 69, 0, 0x17, 0, 65, 4]);
         put(&xy);
         let total = at;
         m[3] = (total - 4) as u8;
@@ -898,9 +921,10 @@ fn server_hello(body: &[u8]) -> Result<[u8; 64], u8> {
     Ok(share.ok_or(MISSING_EXTENSION)?.try_into().unwrap())
 }
 
-/// A Certificate's body: well formed, and its first entry holds the
-/// pinned key's SubjectPublicKeyInfo.
-fn certificate(body: &[u8], pin: &[u8; 64]) -> Result<(), u8> {
+/// A Certificate's body: well formed, and in its first entry a P-256
+/// SubjectPublicKeyInfo whose SHA-256 is one of the `pins` (not zero):
+/// the server's key, and which pin it is.
+fn certificate(body: &[u8], pins: &[[u8; 32]; 2]) -> Result<(Point, usize), u8> {
     let mut r = Reader { b: body };
     if !r.vector(1)?.b.is_empty() {
         return Err(ILLEGAL_PARAMETER);
@@ -914,10 +938,21 @@ fn certificate(body: &[u8], pin: &[u8; 64]) -> Result<(), u8> {
         first.get_or_insert(data.b);
     }
     let cert = first.ok_or(DECODE_ERROR)?;
-    let found = cert
-        .windows(SPKI_P256.len() + 65)
-        .any(|w| w[..26] == SPKI_P256 && w[26] == 4 && w[27..] == pin[..]);
-    if found { Ok(()) } else { Err(BAD_CERTIFICATE) }
+    // Every place the bytes of such a key start: the one that hashes to
+    // the pin is the server's (anything else in a certificate that looks
+    // like one does not hash to it).
+    for w in cert.windows(SPKI_P256.len() + 65) {
+        if w[..26] != SPKI_P256 || w[26] != 4 {
+            continue;
+        }
+        let hash = sha256(&[w]);
+        if let Some(i) = pins.iter().position(|p| *p == hash && *p != [0; 32])
+            && let Some(key) = Point::from_bytes(w[27..].try_into().unwrap())
+        {
+            return Ok((key, i));
+        }
+    }
+    Err(BAD_CERTIFICATE)
 }
 
 /// A CertificateVerify's body: the signature's r and s, from its DER.

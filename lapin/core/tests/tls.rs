@@ -12,21 +12,24 @@ use rustls::sign::CertifiedKey;
 use rustls::{ServerConfig, ServerConnection};
 
 /// A server key and its self-signed certificate, as rcgen makes them
-/// (P-256 by default), and the 64 bytes the rabbit is given to pin.
+/// (P-256 by default), its SubjectPublicKeyInfo, and what the rabbit is
+/// given to pin: the SHA-256 of that.
 struct Identity {
     cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
-    pin: [u8; 64],
+    spki: Vec<u8>,
+    pin: [u8; 32],
 }
 
 fn identity() -> Identity {
     let made = rcgen::generate_simple_self_signed(vec!["clapier.test".into()]).unwrap();
-    let raw = made.signing_key.public_key_raw();
-    assert_eq!(raw.len(), 65);
+    let spki = rcgen::PublicKeyData::subject_public_key_info(&made.signing_key);
+    assert_eq!(spki.len(), 91);
     Identity {
         cert: made.cert.der().clone(),
         key: PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()),
-        pin: raw[1..].try_into().unwrap(),
+        pin: lapin_core::sha256::sha256(&[&spki]),
+        spki,
     }
 }
 
@@ -58,13 +61,17 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(config: ServerConfig, pin: &[u8; 64], sni: &[u8]) -> Pair {
+    fn new(config: ServerConfig, pin: &[u8; 32], sni: &[u8]) -> Pair {
+        Pair::with_pins(config, &[*pin, [0; 32]], sni)
+    }
+
+    fn with_pins(config: ServerConfig, pins: &[[u8; 32]; 2], sni: &[u8]) -> Pair {
         let mut client = Box::new(Tls::new());
         let mut random = [0u8; 64];
         for (i, b) in random.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(37).wrapping_add(11);
         }
-        assert!(client.start(sni, pin, &random));
+        assert!(client.start(sni, pins, &random));
         Pair {
             client,
             server: ServerConnection::new(Arc::new(config)).unwrap(),
@@ -185,6 +192,51 @@ fn a_handshake_with_rustls_and_data_both_ways() {
     assert!(!p.client.free(), "its close_notify is still to be sent");
     p.run(1);
     assert!(p.client.free());
+}
+
+/// clapier's own listener: its key shown bare (RFC 7250), no
+/// certificate at all.
+#[test]
+fn a_server_showing_a_raw_public_key() {
+    let id = identity();
+    let signer = provider()
+        .key_provider
+        .load_private_key(PrivateKeyDer::Pkcs8(id.key.clone_key()))
+        .unwrap();
+    let bare = CertifiedKey::new(vec![CertificateDer::from(id.spki.clone())], signer);
+    let config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(
+            rustls::server::AlwaysResolvesServerRawPublicKeys::new(Arc::new(bare)),
+        ));
+    let mut p = Pair::new(config, &id.pin, b"clapier.test");
+    p.run(3);
+    assert_eq!(p.client.state(), tls::OPEN);
+    p.server.writer().write_all(b"bare").unwrap();
+    p.run(1);
+    assert_eq!(p.received(), b"bare");
+    // And another bare key is refused.
+    let mut q = Pair::new(server_config(&id), &identity().pin, b"");
+    q.run(3);
+    assert_eq!(q.client.state(), -(tls::BAD_CERTIFICATE as i32));
+}
+
+/// During a rotation the rabbit holds two pins: either key opens, and
+/// it knows which; an empty pin matches nothing.
+#[test]
+fn either_of_two_pins_opens() {
+    let (old, new) = (identity(), identity());
+    for (server, used) in [(&old, 0), (&new, 1)] {
+        let mut p = Pair::with_pins(server_config(server), &[old.pin, new.pin], b"");
+        p.run(3);
+        assert_eq!(p.client.state(), tls::OPEN);
+        assert_eq!(p.client.pin_used(), Some(used));
+    }
+    let mut p = Pair::with_pins(server_config(&new), &[old.pin, [0; 32]], b"");
+    p.run(3);
+    assert_eq!(p.client.state(), -(tls::BAD_CERTIFICATE as i32));
 }
 
 #[test]
@@ -322,7 +374,7 @@ fn server_hello(random: [u8; 32], extensions: &[u8]) -> Vec<u8> {
 fn started() -> Box<Tls> {
     let id = identity();
     let mut c = Box::new(Tls::new());
-    assert!(c.start(b"", &id.pin, &[9; 64]));
+    assert!(c.start(b"", &[id.pin, [0; 32]], &[9; 64]));
     while c.busy() {
         c.work(100);
     }
@@ -442,12 +494,12 @@ fn records_out_of_place_are_refused() {
 fn a_bad_pin_or_name_is_refused_at_the_start() {
     let mut c = Box::new(Tls::new());
     assert!(c.free());
-    assert!(!c.start(b"", &[0; 64], &[1; 64]));
-    assert!(!c.start(&[b'a'; 65], &identity().pin, &[1; 64]));
+    let pins = [identity().pin, [0; 32]];
+    assert!(!c.start(&[b'a'; 65], &pins, &[1; 64]));
     // A scalar of zero, or of n (zero once reduced).
     let mut random = [0u8; 64];
-    assert!(!c.start(b"", &identity().pin, &random));
+    assert!(!c.start(b"", &pins, &random));
     random[32..].copy_from_slice(&lapin_core::p256::to_bytes(&lapin_core::p256::N));
-    assert!(!c.start(b"", &identity().pin, &random));
+    assert!(!c.start(b"", &pins, &random));
     assert!(c.free());
 }
