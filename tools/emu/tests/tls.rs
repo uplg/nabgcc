@@ -195,9 +195,10 @@ fn run(
         for chunk in down.chunks(1400) {
             assert!(lan.send_local(chunk));
         }
-        // The probe's lines, as they come.
+        // The probe's lines, whole ones only, as they come.
         let console = m.console();
-        for line in console[seen..].lines() {
+        let end = console.rfind('\n').map_or(0, |i| i + 1);
+        for line in console[seen.min(end)..end].lines() {
             if let Some(rest) = line.strip_prefix("TLS START ") {
                 r.start = rest.split(' ').nth(1).and_then(|t| t.trim().parse().ok());
             } else if let Some(rest) = line.strip_prefix("TLS STATE ") {
@@ -205,13 +206,13 @@ fn run(
                 let s = f.next().unwrap().parse().unwrap();
                 let t = f.next().unwrap().trim().parse().unwrap();
                 r.states.push((s, t));
-            } else if let Some(rest) = line.strip_prefix("TLS DATA ") {
-                r.data.push_str(rest);
+            } else if line.starts_with("TLS DATA ") {
                 r.data_at.get_or_insert(now);
             }
         }
-        if let Some(i) = console.rfind('\n') {
-            seen = seen.max(i + 1);
+        seen = seen.max(end);
+        if let Some(i) = console.find("TLS DATA ") {
+            r.data = console[i + 9..].to_string();
         }
         let codec = &m.soc.board.codec;
         if codec.current.is_some() && sound_from.is_none() {
@@ -220,7 +221,7 @@ fn run(
         if sound_from.is_some_and(|f| now > f) {
             r.low = r.low.min(codec.buffered);
         }
-        let done = r.data_at.is_some() || r.last_state().is_some_and(|s| s < 0);
+        let done = r.data_at.is_some_and(|t| now > t + 300) || r.last_state().is_some_and(|s| s < 0);
         if done || r.start.is_some_and(|s| now > s + until) || now > 120_000 {
             break;
         }
