@@ -141,12 +141,12 @@ pub fn reduce(a: &Limbs, m: &Limbs) -> Limbs {
     pick(a, &diff, mask(borrow))
 }
 
-/// `2^(256 * times) mod p`, by doubling.
-const fn power_of_r(times: u32) -> Limbs {
+/// `2^(256 * times) mod m`, by doubling.
+const fn power_of_r(times: u32, m: &Limbs) -> Limbs {
     let mut v = [1, 0, 0, 0, 0, 0, 0, 0];
     let mut i = 0;
     while i < 256 * times {
-        v = add_mod(&v, &v, &P);
+        v = add_mod(&v, &v, m);
         i += 1;
     }
     v
@@ -168,8 +168,8 @@ const fn to_mont(v: &Limbs) -> Limbs {
 const B_MONT: Limbs = to_mont(&B);
 
 /// One in Montgomery form, and the factor that brings a number into it.
-const R: Limbs = power_of_r(1);
-const R2: Limbs = power_of_r(2);
+const R: Limbs = power_of_r(1, &P);
+const R2: Limbs = power_of_r(2, &P);
 
 /// Montgomery product modulo the field prime: `a * b / 2^256`.
 ///
@@ -622,6 +622,135 @@ impl Mul {
     }
 }
 
+/// `-n^-1 mod 2^32`, for the Montgomery reduction modulo the order.
+const N0: u32 = 0xEE00_BC4F;
+/// One and the conversion factor, in Montgomery form modulo n.
+const RN: Limbs = power_of_r(1, &N);
+const RN2: Limbs = power_of_r(2, &N);
+
+/// Montgomery product modulo the group order: `a * b / 2^256 mod n`, for
+/// `a` and `b` below n. Signature verification only, on public numbers:
+/// built small, not constant-time (the final subtraction is a branch).
+#[inline(never)]
+fn mont_mul_n(a: &Limbs, b: &Limbs) -> Limbs {
+    let mut t = [0u32; 10];
+    for &bi in b {
+        let mut c = 0u64;
+        for j in 0..8 {
+            let v = t[j] as u64 + a[j] as u64 * bi as u64 + c;
+            t[j] = v as u32;
+            c = v >> 32;
+        }
+        let v = t[8] as u64 + c;
+        t[8] = v as u32;
+        t[9] = (v >> 32) as u32;
+        // Add m n, which clears the low limb, and drop that limb.
+        let m = t[0].wrapping_mul(N0) as u64;
+        let mut c = (t[0] as u64 + m * N[0] as u64) >> 32;
+        for j in 1..8 {
+            let v = t[j] as u64 + m * N[j] as u64 + c;
+            t[j - 1] = v as u32;
+            c = v >> 32;
+        }
+        let v = t[8] as u64 + c;
+        t[7] = v as u32;
+        t[8] = t[9] + (v >> 32) as u32;
+    }
+    let low: Limbs = core::array::from_fn(|i| t[i]);
+    let (diff, borrow) = sub_raw(&low, &N);
+    if t[8] != 0 || !borrow { diff } else { low }
+}
+
+/// An ECDSA signature check (FIPS 186-5, 6.4.2) on P-256 over a
+/// SHA-256 digest, done in steps as a [`Mul`] is: `u1 G` then `u2 Q`,
+/// each a multiplication of its own. The public key, the digest and the
+/// signature are public: this is built for size, the multiplications
+/// are the constant-time ones only because they are already here.
+#[derive(Clone)]
+pub struct Verify {
+    mul: Mul,
+    q: Point,
+    u2: Limbs,
+    r: Limbs,
+    /// `u1 G`, once the first multiplication is done.
+    first: Option<Point>,
+}
+
+impl Verify {
+    /// The two multiplications' units of work.
+    pub const UNITS: usize = 2 * Mul::UNITS;
+
+    pub const IDLE: Verify = Verify {
+        mul: Mul::IDLE,
+        q: Point {
+            x: Fe::ZERO,
+            y: Fe::ZERO,
+            z: Fe::ZERO,
+        },
+        u2: [0; 8],
+        r: [0; 8],
+        first: None,
+    };
+
+    /// Start checking the signature `(r, s)`, each 32 bytes big-endian,
+    /// of `digest` by the key `q` (a point already checked to be on the
+    /// curve). False, and nothing started, if `r` or `s` is not in
+    /// [1, n - 1].
+    #[inline(never)]
+    pub fn reset(&mut self, q: &Point, digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
+        let (r, s) = (from_bytes(r), from_bytes(s));
+        if is_zero(&r) || is_zero(&s) || !less(&r, &N) || !less(&s, &N) {
+            return false;
+        }
+        // The digest is as long as the order: its value modulo n.
+        let e = reduce(&from_bytes(digest), &N);
+        // w = 1/s, by Fermat: s^(n-2), in Montgomery form.
+        let sm = mont_mul_n(&s, &RN2);
+        let mut exponent = N;
+        exponent[0] -= 2;
+        let mut w = RN;
+        for i in (0..256).rev() {
+            w = mont_mul_n(&w, &w);
+            if exponent[i / 32] >> (i % 32) & 1 != 0 {
+                w = mont_mul_n(&w, &sm);
+            }
+        }
+        // A Montgomery product with one plain factor is plain.
+        let u1 = mont_mul_n(&e, &w);
+        self.u2 = mont_mul_n(&r, &w);
+        self.r = r;
+        self.q = *q;
+        self.first = None;
+        self.mul.reset(&Point::generator(), &u1);
+        true
+    }
+
+    /// Up to `n` units of work; once done, whether the signature holds:
+    /// `u1 G + u2 Q` is not infinity and its x, modulo n, is r.
+    pub fn step(&mut self, n: usize) -> Option<bool> {
+        let p = self.mul.step(n)?;
+        let Some(first) = self.first else {
+            self.first = Some(p);
+            let (q, u2) = (self.q, self.u2);
+            self.mul.reset(&q, &u2);
+            return None;
+        };
+        let (x, _) = match first.add(&p).affine() {
+            Some(xy) => xy,
+            None => return Some(false),
+        };
+        Some(reduce(&x.value(), &N) == self.r)
+    }
+}
+
+/// The shared secret of an ECDH exchange (SEC 1, 3.3.1): the x of
+/// `scalar` times the peer's point, 32 bytes, from a multiplication
+/// already done; `None` if it is infinity (which a point of the curve,
+/// of prime order, times a scalar in [1, n - 1] never is).
+pub fn shared_x(product: &Point) -> Option<[u8; 32]> {
+    Some(product.affine()?.0.to_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -629,6 +758,70 @@ mod tests {
 
     fn hex(s: &str) -> [u8; 32] {
         core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    /// The signature of FIPS 186-4's ECDSA example for P-256 with
+    /// SHA-256 (the "Signature Generation" sample of the NIST examples,
+    /// also RFC 6979 A.2.5's key with its "sample" message).
+    #[test]
+    fn rfc6979_signatures_verify_and_altered_ones_do_not() {
+        let key = Point::from_bytes(
+            &[
+                hex("60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6"),
+                hex("7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299"),
+            ]
+            .concat()
+            .try_into()
+            .unwrap(),
+        )
+        .unwrap();
+        // SHA-256("sample").
+        let digest = hex("AF2BDBE1AA9B6EC1E2ADE1D694F41FC71A831D0268E9891562113D8A62ADD1BF");
+        let r = hex("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716");
+        let s = hex("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8");
+        let check = |d: &[u8; 32], r: &[u8; 32], s: &[u8; 32]| {
+            let mut v = Verify::IDLE;
+            if !v.reset(&key, d, r, s) {
+                return false;
+            }
+            loop {
+                if let Some(ok) = v.step(7) {
+                    return ok;
+                }
+            }
+        };
+        assert!(check(&digest, &r, &s));
+        let mut d2 = digest;
+        d2[31] ^= 1;
+        assert!(!check(&d2, &r, &s));
+        let mut s2 = s;
+        s2[0] ^= 0x10;
+        assert!(!check(&digest, &r, &s2));
+        assert!(!check(&digest, &s, &r));
+        // Out of range: zero, n, and n + r (the same value modulo n).
+        assert!(!check(&digest, &[0; 32], &s));
+        assert!(!check(&digest, &to_bytes(&N), &s));
+        assert!(!check(&digest, &r, &to_bytes(&N)));
+        // n - s is the other valid s for the same r (ECDSA is
+        // malleable; TLS does not care, the signature is over a
+        // transcript that is checked whole).
+        let neg_s = to_bytes(&sub_raw(&N, &from_bytes(&s)).0);
+        assert!(check(&digest, &r, &neg_s));
+    }
+
+    #[test]
+    fn the_order_montgomery_product_inverts() {
+        let a = [5, 0, 0, 0, 0, 0, 0, 0x1234];
+        let am = mont_mul_n(&a, &RN2);
+        assert_eq!(mont_mul_n(&am, &[1, 0, 0, 0, 0, 0, 0, 0]), a);
+        let mut n1 = N;
+        n1[0] -= 1;
+        // (n - 1)^2 = 1 mod n.
+        let m = mont_mul_n(&n1, &RN2);
+        assert_eq!(
+            mont_mul_n(&mont_mul_n(&m, &m), &[1, 0, 0, 0, 0, 0, 0, 0]),
+            [1, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 
     #[test]
