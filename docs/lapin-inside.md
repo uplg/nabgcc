@@ -29,6 +29,63 @@ r3 or match it (`tests/versus.rs`, "long strings": strfind 152 ms
 against 163, vstrcmp of 100 KB 54 against 63, netChk 13 against 17,
 crypt 92 against 88).
 
+**Where the time goes** (`tools/emu/tests/vm_profile.rs`, a measuring
+tool run by hand: by opcode, natives included, and by function, with
+the clocks waiting on the external RAM). From power-on to garenne
+awake, 4.1 s, the machine's code takes 7 % (the USB stick's bring-up,
+the scan and the link take most of it); garenne at work, 30 s of
+commands, sound and pulses, 22 %, two thirds of which is the main
+loop polling the codec and the recorder while idle: the interpreter
+proper is 6 %, its hot loop 35 to 90 clocks an opcode (DROP 35,
+GETLOCALB 68, ADD 92), a fifth of them waiting on the external RAM, an
+opcode of the cold side about 300 (STRLEN 331: the way out of the hot
+loop and back costs some 250). The external bus waits are 2 to 3 % of
+the whole time. Nothing in the bytecode's own work is worth the size a
+faster interpreter would cost; the sound converters were (10 to 20
+times the C's time through the out-of-line byte accessors).
+
+**The external RAM.** A Samsung K6X8016T3B-UF55, 512K x 16, 55 ns
+(the IHS teardown of 2007, and a forum post of 2008 naming the part
+without its grade; no photo of the board where its marking reads), on
+the 16-bit bus at 32 MHz (31.25 ns a clock). Every firmware sets
+RAMAC's RAMTYPE to 2: a 3-clock OE_N/WR_N pulse and 2 clocks of
+read-off (Violet's `mem.c`, r3's `init.s`, lapin's `board.rs`; OKI's
+sample code for its evaluation board has 1). By the user's manual
+(FEUL67Q4050-10, 22.3.2.5) the chip wants its read data within
+nR2 x tHC - 20 ns of OE_N falling (tXDIE), and OE_N may fall 3 ns
+before the reference where the address goes out, up to 6 ns after it
+(tOED, tXAD). The SRAM gives data 55 ns after the address (tAA; tCO
+55 from chip select, tOE 25 from OE_N; data sheet rev. 2.0, p.5, at
+3.0 to 3.6 V, 50 pF): 61 ns after the reference. With 3 clocks the
+chip waits until 70.75 ns: 9.75 ns of margin, about a sixth of tAA,
+at the corners of both data sheets (OKI's at 5 pF: its note takes 0.3
+ns per 10 pF more off). With 2 clocks it waits until 39.5 ns, 21.5 ns
+too early: RAMTYPE 1 is out of specification, whatever a given board
+does. Writes would be legal at 2 clocks (a pulse of at least 56.5 ns
+for the 40 of tWP, 62 of data setup for 20), but one setting serves
+both. So the setting in force is the legal minimum, neither
+conservative nor marginal, and is left alone. For the record, the
+emulator with RAMTYPE 1 runs the scorecard's loop of 100 000 turns 8 %
+faster (1392 ms against 1511), fib 20 8 %, a collection 12 %, joins
+and boot within 0.3 %: the bytecode's work is the only gainer. The
+internal flash has no wait setting at all ("zero wait state", data
+sheet rev. 1.2, p.1), so there is no code timing to tune either.
+
+Code can run from the external RAM: the manual sets no rule against
+fetching there (only bank 0 can be remapped, and not to it, 3.5), and
+the bus splits a 32-bit fetch in two as it does data. r3's routines
+that run from RAM (the flash's) are in the internal RAM, as lapin's;
+Violet's linker file puts them there first, in the external RAM only
+if they do not fit (`67405x_memory.xcl`, `CODE_I`).
+`tools/emu/tests/xram_code.rs` copies code there and runs it: an
+instruction costs 1.49 clocks from the flash; from the external RAM
+6.49 in ARM (4.4 times) and 3.49 in Thumb (2.3 times), at RAMTYPE 2.
+Cold code kept packed in the flash and unpacked there would run in
+Thumb at a bit over twice its time: fine for what runs once (the
+setup page, an update), not for anything in a loop. On a real rabbit
+the test is the same: copy a Thumb function there, call it, count
+with the system timer.
+
 **Limits.** `tools/emu/tests/limits.rs` measures, under the heaviest
 work (WPA3 with garenne and rekeys, the setup page deriving a key, the
 factory test, a collection over an 85 % full heap): the program stack

@@ -10,8 +10,6 @@ use common::{
     on_network, serve, terrier, wait, wpa2,
 };
 use nabemu::air::{ApEvent, Wpa3};
-use nabemu::config::Config;
-use nabemu::lan::{Lan, Response};
 
 /// How long to run: `NABEMU_SOAK_MINUTES`, 3 by default.
 fn minutes() -> u64 {
@@ -74,18 +72,6 @@ fn garenne_runs_for_minutes_through_group_key_renewals() {
     assert_eq!(m.radio.borrow().rx_cipher_errors, [0; 4]);
 }
 
-/// MPEG-1 layer III frames, 128 kb/s at 44.1 kHz, silent: what a
-/// streamed sound looks like to the codec.
-fn mp3(seconds: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    for _ in 0..seconds * 38 {
-        let mut frame = vec![0u8; 417];
-        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
-        out.extend(frame);
-    }
-    out
-}
-
 /// Everything at once, for `NABEMU_SOAK_MINUTES` (3 by default):
 /// garenne told by its control port to stream sound, dance, move its
 /// ears and leds, a tag shown and taken away, the group key renewed
@@ -101,26 +87,13 @@ fn garenne_lives_through_everything() {
     };
     let minutes = minutes();
     let mut m = common::under_test();
-    let mut config = Config::new(common::SSID, wpa2().0);
-    // Garenne's server is the one the settings name.
-    config.server = "192.168.1.1/vl".into();
-    config.install(&mut m.soc.flash);
     let ap = || {
         let mut ap = terrier(wpa2().1);
         ap.wpa3 = Wpa3::Transition;
         ap
     };
     m.air.push(ap());
-    let sound = mp3(4);
-    let mut lan = Lan::new();
-    lan.handler = Box::new(move |r| {
-        if r.target.contains("stream.mp3") {
-            Response::ok(sound.clone())
-        } else {
-            Response::ok(bytecode.clone())
-        }
-    });
-    m.lan = Some(lan);
+    common::garenne_and_a_stream(&mut m, bytecode);
     let tag = nabemu::rfid::Tag::new([0xD0, 2, 0x1A, 3, 4, 5, 6, 7]);
 
     let end = minutes * 60_000;

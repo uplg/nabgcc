@@ -91,3 +91,36 @@ fn a_boot_bytecode_filled_short_ends_in_zeros() {
     });
     assert_eq!(String::from_utf8(vm.into_host().console).unwrap(), "7\r\n");
 }
+
+#[test]
+fn sound_samples_at_odd_places_go_as_ldrsh_and_strh_take_them() {
+    // STRH ignores the address's low bit: alaw2wav to index 1 writes its
+    // sample at bytes 0 and 1 (A-law 0 is -5504, 0xEA80).
+    let mut f = Fun::new(0, 0);
+    f.b(GETGLOBALB, 0)
+        .int(1)
+        .b(GETGLOBALB, 1)
+        .int(0)
+        .int(1)
+        .int(0)
+        .op(ALAW2WAV)
+        .op(DROP);
+    for i in 0..3 {
+        f.b(GETGLOBALB, 0).int(i).op(STRGET).show();
+    }
+    // LDRSH from an odd address loads that one byte, sign-extended:
+    // 0x80 is -128 (A-law 0x5D), where the halfword 0x0080 is 128 (0xDD).
+    f.b(GETGLOBALB, 1)
+        .int(0)
+        .b(GETGLOBALB, 2)
+        .int(1)
+        .int(2)
+        .int(0)
+        .op(WAV2ALAW)
+        .op(DROP);
+    f.b(GETGLOBALB, 1).int(0).op(STRGET).show();
+    assert_eq!(
+        run(&[&[0; 4], &[0; 2], &[0, 0x80, 0, 0]], &mut f),
+        format!("{}\r\n{}\r\n0\r\n{}\r\n", 0x80, 0xEA, 0x5D)
+    );
+}

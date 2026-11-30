@@ -495,12 +495,24 @@ impl<H: Host> Vm<'_, H> {
     }
 
     /// `N` bytes from `off`, zero where the heap ends.
+    #[inline(always)]
     pub(crate) fn slice_padded<const N: usize>(&self, off: i32) -> [u8; N] {
         let mut out = [0u8; N];
-        for (i, b) in out.iter_mut().enumerate() {
-            *b = self.b(off.wrapping_add(i as i32));
-        }
+        self.fill_padded(off, &mut out);
         out
+    }
+
+    /// The bytes from `off` into `out`, zero where the heap ends: once for
+    /// every length [`Self::slice_padded`] is asked for.
+    #[inline(never)]
+    fn fill_padded(&self, off: i32, out: &mut [u8]) {
+        let heap = crate::bytes(&self.mem.heap);
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = heap
+                .get(off.wrapping_add(i as i32) as usize)
+                .copied()
+                .unwrap_or(0);
+        }
     }
 
     /// `netCb`: hand a received frame to the bytecode.

@@ -503,6 +503,20 @@ fn long_strings() {
     assert!(out.contains(&format!("\r\n{}\r\n", n - 4)), "bxyz found");
 }
 
+/// Into a new string of `size` bytes in local `local`, `op` of the whole
+/// of the string `from` pushes, with `mu` (A-law or mu-law); print it.
+fn law(f: &mut Fun, size: i32, local: u8, from: (i32, u8), op: i32, mu: i32) {
+    f.int(size).op(STRNEW).b(SETLOCALB, local);
+    f.b(GETLOCALB, local)
+        .int(0)
+        .b(from.0, from.1)
+        .int(0)
+        .op(NIL_)
+        .int(mu)
+        .op(op)
+        .shows();
+}
+
 #[test]
 fn sound_conversions() {
     // 505 samples of a saw, as 16-bit little-endian.
@@ -530,24 +544,8 @@ fn sound_conversions() {
     f.b(GETLOCALB, 0).int(0).op(RECVOL).show();
     // A-law and mu-law, both ways.
     for mu in [0, 1] {
-        f.int(505).op(STRNEW).b(SETLOCALB, 2);
-        f.b(GETLOCALB, 2)
-            .int(0)
-            .b(GETGLOBALB, 0)
-            .int(0)
-            .op(NIL_)
-            .int(mu)
-            .op(WAV2ALAW)
-            .shows();
-        f.int(1010).op(STRNEW).b(SETLOCALB, 3);
-        f.b(GETLOCALB, 3)
-            .int(0)
-            .b(GETLOCALB, 2)
-            .int(0)
-            .op(NIL_)
-            .int(mu)
-            .op(ALAW2WAV)
-            .shows();
+        law(&mut f, 505, 2, (GETGLOBALB, 0), WAV2ALAW, mu);
+        law(&mut f, 1010, 3, (GETLOCALB, 2), ALAW2WAV, mu);
     }
     // Bad lengths do nothing.
     f.b(GETLOCALB, 0)
@@ -568,6 +566,57 @@ fn sound_conversions() {
         .show();
     end(&mut f);
     both(&bytecode(&[&pcm], &[&f]));
+}
+
+/// Every 16-bit sample to A-law and to mu-law, as the C encodes it.
+#[test]
+fn every_sample_in_both_laws() {
+    let pcm: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+    let mut f = main_fun();
+    for mu in [0, 1] {
+        law(&mut f, 1 << 16, 0, (GETGLOBALB, 0), WAV2ALAW, mu);
+    }
+    end(&mut f);
+    both(&bytecode(&[&pcm], &[&f]));
+}
+
+/// The converters on one string, source and destination overlapping:
+/// the C reads and writes a byte or a sample at a time, in order, and so
+/// must lapin. Bytes are taken from odd places too; samples only from
+/// even ones, where the host's C reads them as the rabbit's processor
+/// does (from an odd place the ARM7TDMI loads one byte, `Bytes::get16`).
+#[test]
+fn sound_conversions_in_place_at_odd_places() {
+    let mut data: Vec<u8> = (0..4000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    // Step indexes the table has, in the two ADPCM headers read (at 3
+    // and at 255): past it the C reads what follows its table, and lapin
+    // its last entry.
+    data[5..7].copy_from_slice(&40u16.to_le_bytes());
+    data[257..259].copy_from_slice(&17u16.to_le_bytes());
+    let mut f = main_fun();
+    // The loudness of a block whose header sits at an odd place.
+    f.b(GETGLOBALB, 0).int(255).op(RECVOL).show();
+    // (op, destination index, source index, length, mu)
+    let steps: [(i32, i32, i32, i32, Option<i32>); 6] = [
+        (ADP2WAV, 2, 3, 256, None),
+        (WAV2ADP, 4, 2, 1010, None),
+        (ALAW2WAV, 6, 1, 300, Some(0)),
+        (ALAW2WAV, 2, 7, 301, Some(1)),
+        (WAV2ALAW, 1, 8, 600, Some(0)),
+        (WAV2ALAW, 9, 4, 602, Some(1)),
+    ];
+    for (op, d, s, len, mu) in steps {
+        f.b(GETGLOBALB, 0).int(d).b(GETGLOBALB, 0).int(s).int(len);
+        if let Some(mu) = mu {
+            f.int(mu);
+        }
+        f.op(op).op(DROP);
+        f.b(GETGLOBALB, 0).shows();
+    }
+    end(&mut f);
+    both(&bytecode(&[&data], &[&f]));
 }
 
 #[test]
