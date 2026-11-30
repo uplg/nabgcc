@@ -62,7 +62,13 @@ pub(crate) fn codec_data_select(on: bool) {
 /// Give every pin its function, direction and resting level.
 pub fn init() {
     // External bus: 16-bit static RAM and 16-bit USB controller, with
-    // their access timings.
+    // their access timings. RAMTYPE 2 (a 3-clock OE_N/WR_N pulse, 2 of
+    // read-off) is the fastest the board's SRAM allows at 32 MHz: a
+    // Samsung K6X8016T3B-UF55 (IHS teardown, 2007), 55 ns from address
+    // to data. The chip wants its data within the pulse less 20 ns of
+    // OE_N falling, which may fall 3 ns before the address is out and
+    // the address 6 ns after the reference (FEUL67Q4050-10, 22.3.2.5):
+    // 3 clocks leave 70.75 ns for 61, 2 clocks 39.5 (docs/lapin-inside.md).
     BWC.write(0xA0);
     RAMAC.write(0x2);
     IO0AC.write(0x1);

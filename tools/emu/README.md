@@ -82,10 +82,14 @@ ARM7TDMI data sheet says, at the processor clock the clock registers
 give, plus the clocks it waits on the external bus, from the tables
 of chapter 7 of the ML67Q4050/4060 user's manual (FEUL67Q4050-10):
 pulse widths, address setup and hold, the split of a 32-bit access on
-the 16-bit bus, the gap between chip selects. A run is exactly
+the 16-bit bus (a read keeps OE_N low across both halves, a write
+pulses WR_N twice, 7.5.4), the gap between chip selects (7.5.8,
+checked row by row). Instructions fetched from the external RAM pay
+the bus as data does (`tests/xram_code.rs`). A run is exactly
 reproducible. The manual gives no wait for the internal flash and RAM
-(they sit on the processor bus, no wait setting exists) nor for the
-peripheral registers: they are taken to answer in one clock. The ring
+(they sit on the processor bus, no wait setting exists; the data sheet
+says "zero wait state") nor for the peripheral registers: they are
+taken to answer in one clock. The ring
 oscillator the chip boots on is taken at 16 MHz, the top of its 4 to
 16 MHz range; the firmware leaves it within the first milliseconds.
 
@@ -128,6 +132,8 @@ real chip reports in that case has not been checked.
 | `tests/garenne.rs` | the real application bytecode, when a build is around |
 | `tests/soak.rs` | garenne for minutes (`NABEMU_SOAK_MINUTES`, 3 by default) through group key renewals |
 | `tests/snapshot.rs` | a machine gone on from a snapshot does what the original does: console, frames, flash, requests; a copy shares nothing |
+| `tests/xram_code.rs` | native code run from the external RAM against the flash, ARM and Thumb, at each SRAM timing |
+| `tests/vm_profile.rs` | by hand (`-- --ignored --nocapture`): where lapin's time goes, by Metal opcode and by function, waits on the external RAM apart |
 | `tests/lapin.rs` | what only the Rust firmware in `../../lapin` has, when it is built: its banner, the radios it refuses, WPA3 on the ARM7 timed against the watchdog, the wait after a power cut, the interpreter's speed against the C one's |
 
 The tests that run a firmware run lapin, the Rust one (build it first
