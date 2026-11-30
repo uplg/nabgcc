@@ -532,6 +532,13 @@ enum SaeOutcome {
 /// dot11RSNASAESync).
 const SAE_SYNC: u8 = 5;
 
+/// In a scan result's rate set, above the twelve rates: the network
+/// offers WPA3 as this firmware joins it. The scan's code says "WPA2"
+/// for it, as it must (the machine joins by that code, as the C
+/// firmware's does, and the bytecode knows no other): the setup page
+/// reads this bit to say "WPA3" in its list. `auth` takes it off.
+pub const RATES_WPA3: u16 = 0x8000;
+
 /// The Wi-Fi Alliance's vendor elements of RSN overriding, by their
 /// type after its OUI: the RSN override element, the second one (for
 /// the suites of Wi-Fi 7), the RSN extension override element, and the
@@ -1348,6 +1355,12 @@ impl Station {
         }
         if let Some(code) = offer.scan_code() {
             r.encryption = code;
+            // WPA3 on offer, by the RSN element or its override: said
+            // beside the code, which stays the C firmware's "WPA2".
+            let by_rsn = offer.rsn.is_some_and(|(_, _, akm, _)| akm & 1 << 8 != 0);
+            if code & 0xF0 == CRYPT_WPA2 && (by_rsn || offer.over & OVER_SAE != 0) {
+                r.rateset |= RATES_WPA3;
+            }
         }
         if offer.rsn.is_some() || offer.wpa.is_some() {
             let slot = self
@@ -1385,6 +1398,7 @@ impl Station {
         if self.mode != Mode::Managed {
             return;
         }
+        let rateset = rateset & !RATES_WPA3;
         // The last WPA3 link stayed up long enough, and brought nothing.
         if let Some(up) = self.sae_up.take()
             && !self.sae_proven

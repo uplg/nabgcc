@@ -7,9 +7,11 @@
 #     the setup page and the firmware's identity card then say which
 #     firmware runs. Until this, lapin carried r3's bytecode as it was
 #     and answered "b87975e1", as r3.
-#   - the setup page says "WPA2 / WPA3" where the C firmware's says
-#     "WPA2": lapin joins with WPA3 a network that offers it, with the
-#     key typed there.
+#   - the setup page's choice says "WPA2 / WPA3" where the C firmware's
+#     says "WPA2": lapin joins with WPA3 a network that offers it, with
+#     the key typed there. In its list of networks, one that offers
+#     WPA3 says "WPA3": lapin tells it in the scan's rate set
+#     (RATES_WPA3, core/src/wifi.rs), the scan's code staying "WPA2".
 #
 # Nothing else moves: with r3's BUILD and no change of words, the
 # compiler gives r3's bytecode back byte for byte (./boot.sh --check).
@@ -31,13 +33,13 @@ else
     sed -e "s/^const BUILD=\"[^\"]*\";;/const BUILD=\"$build\";;/" \
         -e 's|^      WPA2 encryption</td>|      WPA2 / WPA3 encryption</td>|' \
         -e 's|"\\"/> WPA2</label>|"\\"/> WPA2 / WPA3</label>|' \
-        -e 's|then "WPA2"|then "WPA2/WPA3"|' \
+        -e 's|(webcrypt encryption \& 0xf0)|(if rateset\&0x8000 then "WPA3" else webcrypt encryption \& 0xf0)|' \
         "$src" > "$out/boot.mtl"
     # Each change must have found its line.
     grep -q "^const BUILD=\"$build\";;" "$out/boot.mtl"
     [ "$(grep -c 'WPA2 / WPA3 encryption</td>' "$out/boot.mtl")" -eq 1 ]
     [ "$(grep -c '> WPA2 / WPA3</label>' "$out/boot.mtl")" -eq 1 ]
-    [ "$(grep -c 'then "WPA2/WPA3"' "$out/boot.mtl")" -eq 1 ]
+    [ "$(grep -c 'if rateset&0x8000 then "WPA3" else webcrypt' "$out/boot.mtl")" -eq 1 ]
 fi
 
 docker run --rm --platform linux/amd64 \

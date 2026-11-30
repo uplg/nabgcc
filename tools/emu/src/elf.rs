@@ -78,6 +78,22 @@ impl Elf {
     }
 }
 
+/// A raw flash image as a Violet `.sim` file, what a rabbit's update
+/// page takes (`decode_sim` the other way, as `tools/mkfirmware`).
+pub fn encode_sim(image: &[u8]) -> Vec<u8> {
+    let mut out = format!("-violet-{:08x}", image.len() * 2).into_bytes();
+    let mut key = 0x47u8;
+    for &v in image {
+        // The key is odd: it has an inverse among the bytes.
+        let inverse = (1..=255u8).step_by(2).find(|i| key.wrapping_mul(*i) == 1);
+        let enc = v.wrapping_mul(inverse.unwrap_or(1)).wrapping_add(47);
+        out.extend_from_slice(format!("{enc:02x}").as_bytes());
+        key = v.wrapping_mul(2).wrapping_add(1);
+    }
+    out.extend_from_slice(b"-violet-");
+    out
+}
+
 /// Decode a Violet `.sim` firmware file into the raw flash image.
 ///
 /// The format is `-violet-`, the payload length as 8 hex digits, the

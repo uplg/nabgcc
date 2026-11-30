@@ -4,6 +4,7 @@
 mod common;
 
 use common::{PASSPHRASE, artifact, page, phone, phone_gets_an_address, restarted, until_by};
+use nabemu::air::{AccessPoint, Security, Wpa3};
 use nabemu::config;
 use nabemu::crypto::wpa_psk;
 use nabemu::elf::decode_sim;
@@ -38,6 +39,44 @@ fn a_phone_joins_the_rabbit_and_reads_its_setup_page() {
         "its address is on the page"
     );
     assert_eq!(m.events, []);
+}
+
+/// The page's list of networks says which offer WPA3, whether in
+/// their RSN element or, as a Freebox, in its override element: lapin
+/// tells it beside the scan's code, which stays "WPA2" (the code the
+/// join goes by). The C firmware knows WPA2 alone.
+#[test]
+fn the_list_of_networks_says_which_offer_wpa3() {
+    let mut m = common::machine(&nabemu::testing::image());
+    let networks = [
+        ("Ancien", Wpa3::Off),
+        ("Mixte", Wpa3::Transition),
+        ("Freebox", Wpa3::Compat),
+    ];
+    for (i, (name, wpa3)) in networks.into_iter().enumerate() {
+        let bssid = [2, 0, 0, 0, 0, 0xA0 + i as u8];
+        let mut ap = AccessPoint::new(name, bssid, 6, Security::wpa2(PASSPHRASE));
+        ap.wpa3 = wpa3;
+        m.air.push(ap);
+    }
+    common::press(&mut m, 2000, 0);
+    common::phone_looks_for(&mut m, "Nabaztag");
+    phone_gets_an_address(&mut m);
+    let page = fetch(&mut m, "/");
+    let said = |name: &str| {
+        let at = page
+            .find(&format!("{name} - "))
+            .unwrap_or_else(|| panic!("{name}: {page}"));
+        page[at..].split(" - ").nth(1).unwrap().to_string()
+    };
+    let wpa3 = if nabemu::testing::is_lapin() {
+        "WPA3"
+    } else {
+        "WPA2"
+    };
+    assert_eq!(said("Ancien"), "WPA2");
+    assert_eq!(said("Mixte"), wpa3);
+    assert_eq!(said("Freebox"), wpa3);
 }
 
 /// The whole first-time setup: fill in the page, and the rabbit leaves
