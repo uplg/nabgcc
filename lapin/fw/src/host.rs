@@ -256,14 +256,10 @@ impl Board {
         }
     }
 
-    /// Random bytes for a key, from the pool (as the station draws its
-    /// own, `Radio::random`): nothing before the pool has had its fill.
+    /// Random bytes for a key, from the pool, as the station draws its
+    /// own.
     fn random(&mut self, out: &mut [u8]) {
-        while self.pool.mixes() < crate::wifi::link::ENOUGH {
-            self.pool.mix(board::noise());
-        }
-        self.pool.stir(&[&timer::millis().to_le_bytes()]);
-        self.pool.fill(out);
+        crate::wifi::link::draw(&mut self.pool, out);
     }
 
     /// Throw away everything received (`rt2501_setmode` does).

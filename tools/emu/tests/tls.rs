@@ -266,6 +266,17 @@ fn limits(m: &Machine) -> (u32, u32, u64) {
     (program, irq, unfed)
 }
 
+/// The probe's connection opens, and the server's answer says `says`:
+/// what was seen, and how long after `tlsStart` it opened.
+fn opens(m: &mut Machine, server: &mut Server, says: &str) -> (Run, u64) {
+    let r = run(m, server, &mut |_| {}, 20_000);
+    let opened = r
+        .opened_in()
+        .unwrap_or_else(|| panic!("never opened: {r:?}"));
+    assert!(r.data.contains(says), "{r:?}");
+    (r, opened)
+}
+
 /// The budget of a handshake on the rabbit, from `tlsStart` to the
 /// connection open, its three scalar multiplications and the signature's
 /// check included: a rabbit back on its line after a drop is not to wait
@@ -278,11 +289,7 @@ fn a_handshake_with_rustls_on_the_rabbit() {
     let id = identity("rustls");
     let mut m = rabbit(&image, [id.pin, [0; 32]]);
     let mut server = rustls_server(&id, &[&rustls::version::TLS13]);
-    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
-    let opened = r
-        .opened_in()
-        .unwrap_or_else(|| panic!("never opened: {r:?}"));
-    assert!(r.data.contains("lapin hears rustls"), "{r:?}");
+    let (r, opened) = opens(&mut m, &mut server, "lapin hears rustls");
     let first_byte = r.data_at.unwrap() - r.start.unwrap();
     let (program, irq, unfed) = limits(&m);
     eprintln!(
@@ -390,10 +397,6 @@ fn a_handshake_with_openssl_on_the_rabbit() {
     };
     let mut server = Server::Tcp(tcp, child);
     let mut m = rabbit(&image, [id.pin, [0; 32]]);
-    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
-    let opened = r
-        .opened_in()
-        .unwrap_or_else(|| panic!("never opened: {r:?}"));
-    assert!(r.data.contains("HTTP/1.0 200"), "{r:?}");
+    let (_, opened) = opens(&mut m, &mut server, "HTTP/1.0 200");
     eprintln!("openssl: open {opened} ms after tlsStart");
 }

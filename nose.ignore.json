@@ -26,12 +26,12 @@
       "owner": "lapin"
     },
     {
-      "family_id": "0c21ae62f82bfa62",
+      "family_id": "4483499c607a0a2d",
       "reason": "The rescue core's own internet checksum against the emulator's LAN: the rescue core stays self-contained in its 20 KB, and the emulator never links firmware code.",
       "owner": "lapin"
     },
     {
-      "family_id": "ddb097e6b09b7546",
+      "family_id": "a57e5f71e848b0bf",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (P-256 arithmetic)",
       "owner": "lapin"
     },
@@ -388,6 +388,16 @@
     {
       "family_id": "07ec0d853baa4694",
       "reason": "Two unit tests of the station that share only their scaffolding (a station that runs, frames put in, a state asserted): what each proves is its own.",
+      "owner": "lapin"
+    },
+    {
+      "family_id": "6aeb1995fd5a74eb",
+      "reason": "The key schedule and the inverse S-box each walk the S-box once, for different ends (lapin 0.2's InvSbox, built for each key unwrap): three lines alike, nothing to share.",
+      "owner": "lapin"
+    },
+    {
+      "family_id": "17416d5455329f65",
+      "reason": "Each Wycheproof test reads its vectors' fields the same way before testing a different primitive: two lines alike.",
       "owner": "lapin"
     }
   ]

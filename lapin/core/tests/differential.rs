@@ -4,34 +4,11 @@
 //! altered, malleated, out of range), SHA-256, HMAC and HKDF as TLS
 //! uses them. `LAPIN_DIFF_ROUNDS` runs longer than the CI's default.
 
+mod common;
+
+use common::Rng;
 use lapin_core::p256::{Mul, Point};
 use lapin_core::{gcm, sha256, tls, trust};
-
-/// xorshift64*: reproducible inputs.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-    fn bytes(&mut self, n: usize) -> Vec<u8> {
-        (0..n).map(|_| self.next() as u8).collect()
-    }
-    fn array<const N: usize>(&mut self) -> [u8; N] {
-        self.bytes(N).try_into().unwrap()
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    /// Up to `max - 1` bytes.
-    fn some(&mut self, max: usize) -> Vec<u8> {
-        let n = self.below(max);
-        self.bytes(n)
-    }
-}
 
 fn rounds() -> usize {
     std::env::var("LAPIN_DIFF_ROUNDS")

@@ -215,6 +215,22 @@ fn openssl_s_server_with_a_raw_public_key() {
     if !installed("openssl") {
         return;
     }
+    // Raw public keys came with OpenSSL 3.2.
+    let version = Command::new("openssl")
+        .arg("version")
+        .output()
+        .unwrap()
+        .stdout;
+    let version = String::from_utf8_lossy(&version);
+    let mut n = version.split(' ').nth(1).unwrap_or("0").split('.');
+    let (major, minor): (u32, u32) = (
+        n.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        n.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+    );
+    if (major, minor) < (3, 2) {
+        eprintln!("skipped: {version} has no raw public keys");
+        return;
+    }
     let dir = scratch("openssl-rpk");
     let pin = material(&dir);
     let server = openssl_server(&dir, free_port(), &["-enable_server_rpk"]);
@@ -238,15 +254,21 @@ fn go_crypto_tls() {
     let mut cmd = Command::new("go");
     cmd.args(["run", source.to_str().unwrap(), &port.to_string()])
         .current_dir(&dir);
-    let server = spawn(cmd, port);
-    let request = b"GET /bc.jsp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let (got, state) = exchange(server.port, b"localhost", &pin, request, b"");
+    answers(
+        spawn(cmd, port),
+        &pin,
+        "TLS 1.3 TLS_AES_128_GCM_SHA256 CurveP256",
+    );
+}
+
+/// An HTTP/1.1 request over the rabbit's TLS to `server`, its answer a
+/// 200 that says `says`.
+fn answers(server: Server, pin: &[u8; 32], says: &str) {
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let (got, state) = exchange(server.port, b"localhost", pin, request, b"");
     let text = String::from_utf8_lossy(&got);
     assert!(text.starts_with("HTTP/1.1 200"), "{state} {text}");
-    assert!(
-        text.contains("TLS 1.3 TLS_AES_128_GCM_SHA256 CurveP256"),
-        "{text}"
-    );
+    assert!(text.contains(says), "{text}");
 }
 
 /// Caddy, given the certificate and key as files, as it would hold a
@@ -274,13 +296,9 @@ fn caddy() {
     cmd.args(["run", "--config", "Caddyfile", "--adapter", "caddyfile"])
         .env("HOME", &dir)
         .current_dir(&dir);
-    let server = spawn(cmd, port);
-    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let (got, state) = exchange(server.port, b"localhost", &pin, request, b"");
-    let text = String::from_utf8_lossy(&got);
-    assert!(text.starts_with("HTTP/1.1 200"), "{state} {text}");
-    assert!(
-        text.contains("lapin via tls1.3 TLS_AES_128_GCM_SHA256"),
-        "{text}"
+    answers(
+        spawn(cmd, port),
+        &pin,
+        "lapin via tls1.3 TLS_AES_128_GCM_SHA256",
     );
 }

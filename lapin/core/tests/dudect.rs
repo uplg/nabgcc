@@ -12,21 +12,14 @@
 //! cargo test --profile host -p lapin-core --test dudect -- --ignored --nocapture
 //! ```
 
+mod common;
+
+use common::Rng;
 use std::hint::black_box;
 use std::time::Instant;
 
 use lapin_core::gcm::Gcm;
 use lapin_core::p256::{Mul, Point};
-
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-}
 
 /// Welch's t over `n` measurements: for a class drawn at random each
 /// time, an input made by `make` (not timed), then `run` on it, timed.

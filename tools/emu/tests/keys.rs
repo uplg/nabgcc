@@ -21,6 +21,13 @@ const OP_GETGLOBALB: u8 = 36;
 const OP_SAVE: u8 = 92;
 const OP_KEYSSET: u8 = 162;
 
+/// lapin's image, the server's program key and its 64 bytes.
+fn given() -> Option<(Vec<u8>, SigningKey, [u8; 64])> {
+    let k = signer();
+    let key = program_key(&k);
+    Some((lapin()?, k, key))
+}
+
 fn signer() -> SigningKey {
     SigningKey::from_slice(&[0x42; 32]).unwrap()
 }
@@ -79,9 +86,9 @@ fn ran(m: &mut Machine, number: i32) -> bool {
 
 #[test]
 fn a_program_runs_only_signed_by_the_key_held() {
-    let Some(image) = lapin() else { return };
-    let k = signer();
-    let key = program_key(&k);
+    let Some((image, k, key)) = given() else {
+        return;
+    };
     let program = metal::print_number(4242);
 
     let mut m = rabbit(&image, Some(&block(&key)), &program);
@@ -105,8 +112,7 @@ fn a_program_runs_only_signed_by_the_key_held() {
 
 #[test]
 fn a_rabbit_given_no_key_runs_anything_and_a_damaged_block_nothing() {
-    let Some(image) = lapin() else { return };
-    let k = signer();
+    let Some((image, k, _)) = given() else { return };
     let program = metal::print_number(4242);
     // Given nothing: the plain program, and the signed one, run.
     let mut m = rabbit(&image, None, &program);
@@ -123,9 +129,9 @@ fn a_rabbit_given_no_key_runs_anything_and_a_damaged_block_nothing() {
 
 #[test]
 fn a_downloaded_program_cannot_set_or_erase_the_keys() {
-    let Some(image) = lapin() else { return };
-    let k = signer();
-    let key = program_key(&k);
+    let Some((image, k, key)) = given() else {
+        return;
+    };
     // keysSet nil nil (forget), its answer printed; then `save` of 300
     // 'Z's over the settings from 0xC80 (into lapin's block).
     let mut f = FUNCTION_HEADER.to_vec();
@@ -152,13 +158,27 @@ fn a_downloaded_program_cannot_set_or_erase_the_keys() {
     assert!(settings(&m)[0xC80..KEYS_AT].iter().all(|b| *b == b'Z'));
 }
 
+/// The rabbit in setup mode, its settings holding `held` (offset,
+/// bytes), a phone on its network asking `query`: the rabbit and the
+/// page it answers.
+fn on_the_page(image: &[u8], held: &[(usize, &[u8])], query: &str) -> (Machine, String) {
+    let mut m = common::in_setup_mode(image);
+    for (offset, bytes) in held {
+        let at = nabemu::config::OFFSET + offset;
+        m.soc.flash[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    phone_gets_an_address(&mut m);
+    let answer = page(&mut m, 60_000, |v| v.get(query));
+    (m, answer)
+}
+
 /// The setup page: the keys typed there are held, and the box forgets
 /// them, garenne's key with them.
 #[test]
 fn the_setup_page_sets_and_forgets_the_keys() {
-    let Some(image) = lapin() else { return };
-    let k = signer();
-    let key = program_key(&k);
+    let Some((image, _, key)) = given() else {
+        return;
+    };
     let mut m = common::in_setup_mode(&image);
     phone_gets_an_address(&mut m);
     let pin = "ab".repeat(32);
@@ -172,6 +192,7 @@ fn the_setup_page_sets_and_forgets_the_keys() {
         ))
     });
     assert!(answer.contains("Saved"), "{answer}");
+    let mut m = m;
     until(&mut m, 5_000, "the keys written", |m| {
         settings(m)[KEYS_AT..KEYS_AT + 4] == *b"LKY1"
     });
@@ -180,19 +201,13 @@ fn the_setup_page_sets_and_forgets_the_keys() {
     assert_eq!(s[KEYS_AT + 72..KEYS_AT + 136], key);
 
     // A key that does not read: the error page, nothing written.
-    let mut m = common::in_setup_mode(&image);
-    phone_gets_an_address(&mut m);
-    let answer = page(&mut m, 60_000, |v| v.get("/b.htm?w=-&x=nothex&z=1"));
+    let (m, answer) = on_the_page(&image, &[], "/b.htm?w=-&x=nothex&z=1");
     assert!(answer.contains("Oops"), "{answer}");
     assert_ne!(settings(&m)[KEYS_AT..KEYS_AT + 4], *b"LKY1");
 
     // Forget: lapin's block and garenne's key at 0xE00, erased.
-    let mut m = common::in_setup_mode(&image);
-    let at = nabemu::config::OFFSET;
-    m.soc.flash[at + KEYS_AT..at + KEYS_AT + 140].copy_from_slice(&block(&key));
-    m.soc.flash[at + 0xE00..at + 0xE04].copy_from_slice(b"TER1");
-    phone_gets_an_address(&mut m);
-    let answer = page(&mut m, 60_000, |v| v.get("/b.htm?w=-&q=1&z=1"));
+    let held = [(KEYS_AT, &block(&key)[..]), (0xE00, &b"TER1"[..])];
+    let (mut m, answer) = on_the_page(&image, &held, "/b.htm?w=-&q=1&z=1");
     assert!(answer.contains("Saved"), "{answer}");
     until(&mut m, 5_000, "the keys forgotten", |m| {
         settings(m)[KEYS_AT] == 0xFF
