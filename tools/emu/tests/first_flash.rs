@@ -515,8 +515,8 @@ fn the_image_is_found_anywhere_in_the_ram() {
 /// or later: it says "rescue core first"), run by r3 and told to flash
 /// `lapin-full.bin` as clapier tells it: r3 writes the core alone, the
 /// core the application, and lapin runs garenne again. Skipped with a
-/// garenne that does not cut out the core (v0.4.0, which the CI
-/// fetches).
+/// garenne that does not cut out the core (clapier v0.4.0 and before;
+/// the CI fetches v0.5.0, which does).
 #[test]
 fn the_real_garenne_takes_r3_to_lapin() {
     let (Some(full), Some(garenne)) = (lapin(), garenne()) else {

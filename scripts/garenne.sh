@@ -5,8 +5,8 @@
 # its own CI with the Metal compiler), fetched once, checked, and kept
 # in the user's cache. Prints the file's path, for NABEMU_GARENNE.
 set -euo pipefail
-version=v0.4.0
-sum=d42ad8a2ebbf553feb9dbbcc0ec5eb359e776a7e52fe22a56bf1a1ded272ed81
+version=v0.5.0
+sum=33cf444aba0b27c0582cd1bc54397b41d22916f15c733ebaf026b43cd338840e
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/nabemu"
 file="$dir/garenne-$version.bin"
 if ! echo "$sum  $file" | shasum -a 256 -c --status 2>/dev/null; then
