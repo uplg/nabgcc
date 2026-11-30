@@ -503,6 +503,20 @@ fn long_strings() {
     assert!(out.contains(&format!("\r\n{}\r\n", n - 4)), "bxyz found");
 }
 
+/// Into a new string of `size` bytes in local `local`, `op` of the whole
+/// of the string `from` pushes, with `mu` (A-law or mu-law); print it.
+fn law(f: &mut Fun, size: i32, local: u8, from: (i32, u8), op: i32, mu: i32) {
+    f.int(size).op(STRNEW).b(SETLOCALB, local);
+    f.b(GETLOCALB, local)
+        .int(0)
+        .b(from.0, from.1)
+        .int(0)
+        .op(NIL_)
+        .int(mu)
+        .op(op)
+        .shows();
+}
+
 #[test]
 fn sound_conversions() {
     // 505 samples of a saw, as 16-bit little-endian.
@@ -530,24 +544,8 @@ fn sound_conversions() {
     f.b(GETLOCALB, 0).int(0).op(RECVOL).show();
     // A-law and mu-law, both ways.
     for mu in [0, 1] {
-        f.int(505).op(STRNEW).b(SETLOCALB, 2);
-        f.b(GETLOCALB, 2)
-            .int(0)
-            .b(GETGLOBALB, 0)
-            .int(0)
-            .op(NIL_)
-            .int(mu)
-            .op(WAV2ALAW)
-            .shows();
-        f.int(1010).op(STRNEW).b(SETLOCALB, 3);
-        f.b(GETLOCALB, 3)
-            .int(0)
-            .b(GETLOCALB, 2)
-            .int(0)
-            .op(NIL_)
-            .int(mu)
-            .op(ALAW2WAV)
-            .shows();
+        law(&mut f, 505, 2, (GETGLOBALB, 0), WAV2ALAW, mu);
+        law(&mut f, 1010, 3, (GETLOCALB, 2), ALAW2WAV, mu);
     }
     // Bad lengths do nothing.
     f.b(GETLOCALB, 0)
@@ -576,15 +574,7 @@ fn every_sample_in_both_laws() {
     let pcm: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
     let mut f = main_fun();
     for mu in [0, 1] {
-        f.int(1 << 16).op(STRNEW).b(SETLOCALB, 0);
-        f.b(GETLOCALB, 0)
-            .int(0)
-            .b(GETGLOBALB, 0)
-            .int(0)
-            .op(NIL_)
-            .int(mu)
-            .op(WAV2ALAW)
-            .shows();
+        law(&mut f, 1 << 16, 0, (GETGLOBALB, 0), WAV2ALAW, mu);
     }
     end(&mut f);
     both(&bytecode(&[&pcm], &[&f]));

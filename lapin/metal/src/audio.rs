@@ -77,22 +77,13 @@ fn exponent(top: i32) -> i32 {
     }
 }
 
-/// The sign bit both laws keep, and the magnitude they encode, cut at
-/// 32635.
-fn sign_magnitude(pcm: i16) -> (i32, i32) {
-    let mut pcm = pcm as i32;
-    let sign = (pcm & 0x8000) >> 8;
-    if sign != 0 {
-        pcm = -pcm;
-    }
-    (sign, pcm.min(32635))
-}
-
-/// A sample in A-law, or in mu-law when `mu`.
+/// A sample in A-law, or in mu-law when `mu`: the sign bit, then the
+/// magnitude cut at 32635 (mu-law biased by 0x84) as an exponent and
+/// four bits of mantissa.
 #[inline(never)]
 fn law_encode(pcm: i16, mu: bool) -> u8 {
-    let (sign, pcm) = sign_magnitude(pcm);
-    let pcm = if mu { pcm + 0x84 } else { pcm };
+    let sign = (pcm as i32 & 0x8000) >> 8;
+    let pcm = (pcm as i32).abs().min(32635) + if mu { 0x84 } else { 0 };
     let e = exponent(pcm >> 8);
     let shift = if e == 0 && !mu { 4 } else { e + 3 };
     let code = (sign | e << 4 | (pcm >> shift) & 0x0f) as u8;
@@ -494,14 +485,20 @@ impl<H: Host> Vm<'_, H> {
         self.pull();
     }
 
+    /// What the converters work on: the memory a byte at a time, and the
+    /// ADPCM codec's state.
+    fn samples(&mut self) -> (Bytes<'_>, &mut Audio) {
+        (Bytes(crate::bytes_mut(&mut self.mem.heap)), &mut self.audio)
+    }
+
     /// `audioRecVol`: the loudness of a 256-byte ADPCM block.
     pub(crate) fn rec_vol(&mut self, src: i32, len: i32, start: i32) -> i32 {
         // The C reads before the string from a negative start (B38).
         if start < 0 || start.wrapping_add(256) > len {
             return 0;
         }
-        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
-        decode_block(&mut Bytes(m), audio, src + start, None);
+        let (mut m, audio) = self.samples();
+        decode_block(&mut m, audio, src + start, None);
         audio.vol >> 8
     }
 
@@ -524,8 +521,7 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (mut s, mut d) = (src + isrc, dst + idst);
-        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
-        let mut m = Bytes(m);
+        let (mut m, audio) = self.samples();
         while len > 0 {
             decode_block(&mut m, audio, s, Some(d));
             s += 256;
@@ -562,8 +558,7 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (mut s, mut d) = (src + isrc, dst + idst);
-        let (m, audio) = (crate::bytes_mut(&mut self.mem.heap), &mut self.audio);
-        let mut m = Bytes(m);
+        let (mut m, audio) = self.samples();
         while len > 0 {
             encode_block(&mut m, audio, s, d);
             s += 505 * 2;
@@ -592,7 +587,7 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (s, d) = (src + isrc, dst + idst);
-        let mut m = Bytes(crate::bytes_mut(&mut self.mem.heap));
+        let (mut m, _) = self.samples();
         for k in 0..len >> 1 {
             let v = m.get16(s + 2 * k);
             m.set(d + k, law_encode(v, mu));
@@ -619,7 +614,7 @@ impl<H: Host> Vm<'_, H> {
             return;
         }
         let (s, d) = (src + isrc, dst + idst);
-        let mut m = Bytes(crate::bytes_mut(&mut self.mem.heap));
+        let (mut m, _) = self.samples();
         let table = if mu { &MULAW } else { &ALAW };
         for k in 0..len.max(0) {
             let c = m.get(s + k) as usize;
