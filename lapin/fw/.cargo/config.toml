@@ -1,9 +1,18 @@
 [build]
-target = "thumbv4t-none-eabi"
+# Rust's own thumbv4t-none-eabi, but for one line: "frame-pointer":
+# "may-omit". Rust forces frame pointers on its Thumb targets
+# (rust-lang/rust#157163), which cost lapin 2.6 KB of flash, r7 held in
+# every function that calls; nothing here reads it (no unwinder, no
+# backtraces: a panic is an undefined instruction). Same name, so the
+# build lands in target/thumbv4t-none-eabi as before.
+target = "thumbv4t-none-eabi.json"
 
 [unstable]
 build-std = ["core"]
-build-std-features = ["optimize_for_size"]
+# compiler-builtins' memcpy and friends: a target from a file does not
+# get them by default.
+build-std-features = ["optimize_for_size", "compiler-builtins-mem"]
+json-target-spec = true
 
 # A panic is an undefined instruction where it happens, with no message
 # built nor location kept (3 KB of the flash): the processor's vector
