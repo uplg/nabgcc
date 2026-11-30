@@ -43,7 +43,7 @@
 //! Certificate), post-handshake authentication, HelloRetryRequest,
 //! TLS 1.2 and below, compression, record padding on send.
 
-use crate::aes::{Aes, ccm_tag};
+use crate::aes::{Aes, Block, ccm_begin, ccm_end, ccm_part, ccm_tag};
 use crate::gcm::Gcm;
 use crate::same;
 use crate::sha256::{Sha256, hkdf_expand, hmac, sha256};
@@ -63,6 +63,12 @@ pub const OUTPUT_MAX: usize = 4096;
 /// A record's overhead on send, at most: header, inner content type,
 /// tag.
 pub const OVERHEAD: usize = 5 + 1 + 16;
+/// The most of a record deciphered at once: a longer one is opened in
+/// steps of this, one each time the firmware has work done (about 25 ms
+/// of AES on the rabbit), so that a full record (16 KB, 0.8 s) does not
+/// starve the sound.
+pub const OPEN_STEP: usize = 512;
+
 /// A HelloRetryRequest's cookie, the longest kept (RFC 8446 allows up
 /// to 65 535 bytes; a server's are a few dozen).
 pub const COOKIE_MAX: usize = 255;
@@ -144,6 +150,19 @@ enum Aead {
     Ccm(Aes, usize),
 }
 
+/// A record being opened in steps: its nonce, the text's length, how
+/// far it is, and the MAC so far (GHASH's for GCM, which reads the cipher
+/// text through before deciphering any; CBC-MAC's for CCM).
+struct Opening {
+    nonce: [u8; 12],
+    len: usize,
+    at: usize,
+    /// GCM: the tag held, deciphering now.
+    checked: bool,
+    y: [u32; 4],
+    x: Block,
+}
+
 /// One direction's protection.
 struct Keys {
     aead: Aead,
@@ -189,24 +208,60 @@ impl Keys {
         }
     }
 
-    /// Decrypt `text` in place if `tag` holds; false (and nothing of
-    /// the text kept) if not.
-    fn open(&mut self, head: &[u8], text: &mut [u8], tag: &[u8]) -> bool {
+    /// Start opening a record of `len` bytes of text in steps.
+    fn begin(&mut self, head: &[u8], len: usize) -> Opening {
         let nonce = self.nonce();
+        let mut o = Opening {
+            nonce,
+            len,
+            at: 0,
+            checked: false,
+            y: [0; 4],
+            x: [0; 16],
+        };
         match &self.aead {
-            Aead::Gcm(g) => g.open(&nonce, head, text, tag),
-            Aead::Ccm(a, t) => {
-                // CCM's tag is over the plain text: deciphered first, and
-                // wiped if the tag does not hold.
-                let mut good = [0u8; 16];
-                ccm_tag(a, &nonce, head, text, true, &mut good[..*t]);
-                let ok = same(&good[..*t], tag);
-                if !ok {
-                    text.fill(0);
-                }
-                ok
-            }
+            Aead::Gcm(g) => g.ghash(&mut o.y, head),
+            Aead::Ccm(a, t) => o.x = ccm_begin(a, &nonce, head, len, *t),
         }
+        o
+    }
+
+    /// A step of `o` over the whole `text` and its `tag`: `None` while
+    /// it goes on, then whether the tag held (the text deciphered; wiped
+    /// if not, for CCM, which deciphers first).
+    fn step(&self, o: &mut Opening, text: &mut [u8], tag: &[u8]) -> Option<bool> {
+        let end = (o.at + OPEN_STEP).min(o.len);
+        let part = &mut text[o.at..end];
+        let first = o.at / 16;
+        match &self.aead {
+            Aead::Gcm(g) if o.checked => g.ctr(&o.nonce, part, first as u32),
+            Aead::Gcm(g) => g.ghash(&mut o.y, part),
+            Aead::Ccm(a, _) => ccm_part(a, &o.nonce, &mut o.x, part, true, first),
+        }
+        o.at = end;
+        if end < o.len {
+            return None;
+        }
+        let (good, t) = match &self.aead {
+            Aead::Gcm(_) if o.checked => return Some(true),
+            Aead::Gcm(g) => (g.tag_of(&o.nonce, &o.y, 5, o.len), 16),
+            Aead::Ccm(a, t) => {
+                let mut good = [0u8; 16];
+                ccm_end(a, &o.nonce, &o.x, &mut good[..*t]);
+                (good, *t)
+            }
+        };
+        let ok = same(&good[..t], tag);
+        if matches!(self.aead, Aead::Gcm(_)) && ok {
+            // The tag holds: now decipher, from the start.
+            o.checked = true;
+            o.at = 0;
+            return None;
+        }
+        if !ok {
+            text.fill(0);
+        }
+        Some(ok)
     }
 
     /// The next record's nonce: the IV with the sequence number in its
@@ -332,6 +387,8 @@ pub struct Tls {
     boundary: bool,
     /// The suite the server chose.
     suite: u16,
+    /// A long record being opened in steps (`OPEN_STEP`), and its length.
+    opening: Option<(Opening, usize)>,
     /// Our key share, x then y, for a second ClientHello.
     share: [u8; 64],
     /// A HelloRetryRequest came (one may).
@@ -379,6 +436,7 @@ impl Tls {
             certificate_requested: false,
             boundary: false,
             suite: 0,
+            opening: None,
             share: [0; 64],
             retried: false,
             send_max: PLAIN_MAX,
@@ -412,6 +470,7 @@ impl Tls {
         self.certificate_requested = false;
         self.boundary = false;
         self.retried = false;
+        self.opening = None;
         self.send_max = PLAIN_MAX;
         self.handshake_secret = [0; 32];
         self.client_hs = [0; 32];
@@ -474,6 +533,7 @@ impl Tls {
     /// Whether public-key work is waiting for [`Tls::work`].
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::KeyGen | Phase::Ecdh | Phase::Verifying)
+            || self.opening.is_some()
     }
 
     /// Up to `units` units of the pending public-key work (a unit is
@@ -481,6 +541,23 @@ impl Tls {
     /// what follows it (the ClientHello, the key schedule, the next
     /// handshake messages) once it is done.
     pub fn work(&mut self, units: usize) {
+        if let Some((mut o, len)) = self.opening.take() {
+            let Some(keys) = self.read.as_ref() else {
+                return;
+            };
+            let t = keys.tag_len();
+            let (text, tag) = self.rec[5..len].split_at_mut(len - 5 - t);
+            match keys.step(&mut o, text, tag) {
+                None => self.opening = Some((o, len)),
+                Some(true) => {
+                    if let Err(alert) = self.plain(len - t) {
+                        self.fail(alert);
+                    }
+                }
+                Some(false) => self.fail(BAD_RECORD_MAC),
+            }
+            return;
+        }
         match self.phase {
             Phase::KeyGen => {
                 if let Some(share) = self.mul.step(units) {
@@ -582,8 +659,7 @@ impl Tls {
     }
 
     fn record_inner(&mut self, len: usize) -> Result<(), u8> {
-        let mut kind = self.rec[0];
-        let mut end = len;
+        let kind = self.rec[0];
         // A change_cipher_spec of one byte 1 is dropped during the
         // handshake (RFC 8446, 5): middlebox compatibility.
         if kind == CHANGE_CIPHER_SPEC {
@@ -598,13 +674,19 @@ impl Tls {
             if kind != APPLICATION || len < 5 + 1 + t {
                 return Err(UNEXPECTED_MESSAGE);
             }
-            let (head, body) = self.rec.split_at_mut(5);
-            let (text, tag) = body[..len - 5].split_at_mut(len - 5 - t);
-            if !keys.open(head, text, tag) {
-                return Err(BAD_RECORD_MAC);
-            }
+            // Opened in steps, through `work`, however short.
+            let o = keys.begin(&self.rec[..5], len - 5 - t);
+            self.opening = Some((o, len));
+            return Ok(());
+        }
+        self.content(kind, len)
+    }
+
+    /// A protected record opened, its text up to `end` in `rec`: its
+    /// inner content type found, and handled.
+    fn plain(&mut self, mut end: usize) -> Result<(), u8> {
+        {
             // The inner type is the last byte that is not zero.
-            end = len - t;
             loop {
                 end -= 1;
                 if end < 5 {
@@ -614,11 +696,15 @@ impl Tls {
                     break;
                 }
             }
-            kind = self.rec[end];
             if end - 5 > PLAIN_MAX {
                 return Err(RECORD_OVERFLOW);
             }
         }
+        self.content(self.rec[end], end)
+    }
+
+    /// A record's content of `kind`, in `rec` up to `end`.
+    fn content(&mut self, kind: u8, end: usize) -> Result<(), u8> {
         let body_len = end - 5;
         match kind {
             HANDSHAKE if body_len > 0 => {
@@ -938,6 +1024,7 @@ impl Tls {
         self.error = -(alert as i32);
         self.released = true;
         self.app_len = 0;
+        self.opening = None;
         self.scalar = [0; 8];
     }
 
@@ -992,6 +1079,7 @@ impl Tls {
         self.phase = Phase::Free;
         self.released = true;
         self.app_len = 0;
+        self.opening = None;
         self.scalar = [0; 8];
         self.read = None;
         self.write = None;
@@ -1214,7 +1302,13 @@ mod trace {
         let (head, body) = r.split_at_mut(5);
         let n = body.len() - 16;
         let (text, tag) = body.split_at_mut(n);
-        assert!(keys.open(head, text, tag));
+        let mut o = keys.begin(head, n);
+        let ok = loop {
+            if let Some(ok) = keys.step(&mut o, text, tag) {
+                break ok;
+            }
+        };
+        assert!(ok);
         let mut text = text.to_vec();
         while text.last() == Some(&0) {
             text.pop();

@@ -130,6 +130,9 @@ impl Pair {
             if got.is_empty() {
                 let n = self.client.input(&self.to_client);
                 self.to_client.drain(..n);
+                while self.client.busy() {
+                    self.client.work(12);
+                }
                 if n == 0 && self.client.read().is_empty() {
                     return all;
                 }
@@ -151,8 +154,9 @@ fn a_handshake_with_rustls_and_data_both_ways() {
     assert_eq!(p.server.server_name(), Some("clapier.test"));
     // Four scalar multiplications (the key share, the shared secret,
     // the signature's two) of seven steps of twelve units each, and the
-    // signature's inversion in three (96 bits of its exponent a step).
-    assert_eq!(p.units, (4 * 7 + 3) * 12);
+    // signature's inversion in six (48 bits of its exponent a step);
+    // and the records, opened in steps too.
+    assert!(p.units > (4 * 7 + 6) * 12, "{} units", p.units);
 
     // Rabbit to server, in several records.
     let message = vec![b'r'; 6000];

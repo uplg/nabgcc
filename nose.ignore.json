@@ -31,7 +31,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "a57e5f71e848b0bf",
+      "family_id": "cc75c1ae403ef13e",
       "reason": "The firmware's and the emulator's protocol and crypto code are independent on purpose: the tests set one implementation against the other. (P-256 arithmetic)",
       "owner": "lapin"
     },

@@ -217,30 +217,31 @@ pub fn ccm_tag(
     decrypt: bool,
     tag: &mut [u8],
 ) {
+    let mut x = ccm_begin(aes, nonce, aad, data.len(), tag.len());
+    ccm_part(aes, nonce, &mut x, data, decrypt, 0);
+    ccm_end(aes, nonce, &x, tag);
+}
+
+/// A block: `flags`, the nonce, then `n` in the last `15 - nonce.len()`
+/// bytes.
+fn ccm_block(nonce: &[u8], flags: u8, n: usize) -> Block {
     let l = 15 - nonce.len();
-    // A block: `flags`, the nonce, then `n` in the last `l` bytes.
-    let block = |flags: u8, n: usize| {
-        let mut a = [0u8; 16];
-        a[0] = flags;
-        a[1..16 - l].copy_from_slice(nonce);
-        for (k, b) in a[16 - l..].iter_mut().rev().enumerate() {
-            *b = (n >> (8 * k)) as u8;
-        }
-        a
-    };
-    let counter = |i: usize| {
-        let mut a = block(l as u8 - 1, i);
-        aes.encrypt(&mut a);
-        a
-    };
+    let mut a = [0u8; 16];
+    a[0] = flags;
+    a[1..16 - l].copy_from_slice(nonce);
+    for (k, b) in a[16 - l..].iter_mut().rev().enumerate() {
+        *b = (n >> (8 * k)) as u8;
+    }
+    a
+}
+
+/// CCM's MAC started: B0 for a text of `len` bytes and a tag of
+/// `tag_len`, then the associated data (none at all when there is none).
+pub fn ccm_begin(aes: &Aes, nonce: &[u8], aad: &[u8], len: usize, tag_len: usize) -> Block {
+    let l = 15 - nonce.len() as u8;
     let adata = if aad.is_empty() { 0 } else { 0x40 };
-    let mut x = block(
-        adata | ((tag.len() as u8 - 2) / 2) << 3 | (l as u8 - 1),
-        data.len(),
-    );
+    let mut x = ccm_block(nonce, adata | ((tag_len as u8 - 2) / 2) << 3 | (l - 1), len);
     aes.encrypt(&mut x);
-    // The associated data, with its length in front, in whole blocks
-    // (none at all when there is none).
     let head = (aad.len() as u16).to_be_bytes();
     let mut rest = head.iter().chain(aad).peekable();
     while adata != 0 && rest.peek().is_some() {
@@ -249,18 +250,39 @@ pub fn ccm_tag(
         }
         aes.encrypt(&mut x);
     }
+    x
+}
+
+/// A part of the text, from its block `first` (only a last part may end
+/// inside a block): enciphered or deciphered in place, its plain text
+/// into the MAC `x`.
+pub fn ccm_part(
+    aes: &Aes,
+    nonce: &[u8],
+    x: &mut Block,
+    data: &mut [u8],
+    decrypt: bool,
+    first: usize,
+) {
+    let l = 15 - nonce.len() as u8;
     for (i, chunk) in data.chunks_mut(16).enumerate() {
-        let s = counter(i + 1);
+        let mut s = ccm_block(nonce, l - 1, first + i + 1);
+        aes.encrypt(&mut s);
         if decrypt {
             add_into(chunk, &s);
         }
         add_into(&mut x[..chunk.len()], chunk);
-        aes.encrypt(&mut x);
+        aes.encrypt(x);
         if !decrypt {
             add_into(chunk, &s);
         }
     }
-    let s0 = counter(0);
+}
+
+/// The tag, from the MAC once the text is in.
+pub fn ccm_end(aes: &Aes, nonce: &[u8], x: &Block, tag: &mut [u8]) {
+    let mut s0 = ccm_block(nonce, 14 - nonce.len() as u8, 0);
+    aes.encrypt(&mut s0);
     for (i, t) in tag.iter_mut().enumerate() {
         *t = x[i] ^ s0[i];
     }

@@ -695,9 +695,10 @@ pub struct Verify {
 }
 
 impl Verify {
-    /// The inversion's units of work (eight bits of the exponent each),
-    /// then the two multiplications'.
-    pub const UNITS: usize = 32 + 2 * Mul::UNITS;
+    /// The inversion's units of work (four bits of the exponent each,
+    /// about the time of a multiplication's unit), then the two
+    /// multiplications'.
+    pub const UNITS: usize = 64 + 2 * Mul::UNITS;
 
     pub const IDLE: Verify = Verify {
         mul: Mul::IDLE,
@@ -743,11 +744,11 @@ impl Verify {
     #[optimize(size)]
     pub fn step(&mut self, n: usize) -> Option<bool> {
         if self.bits > 0 {
-            // w = 1/s, by Fermat: s^(n-2), in Montgomery form, eight
+            // w = 1/s, by Fermat: s^(n-2), in Montgomery form, four
             // bits of the exponent a unit.
             let mut exponent = N;
             exponent[0] -= 2;
-            let mut todo = 8 * n;
+            let mut todo = 4 * n;
             while todo > 0 && self.bits > 0 {
                 self.bits -= 1;
                 let i = self.bits as usize;

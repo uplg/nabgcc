@@ -57,31 +57,40 @@ impl Gcm {
         Gcm { aes, h: words(&h) }
     }
 
-    /// GHASH over the associated data and the cipher text, each padded
-    /// to whole blocks, then their lengths in bits; masked with E(K, J0).
-    fn tag(&self, nonce: &[u8; 12], aad: &[u8], text: &[u8]) -> [u8; 16] {
-        let mut y = [0u32; 4];
-        let mut absorb = |part: &[u8]| {
-            for chunk in part.chunks(16) {
-                let mut b = [0u8; 16];
-                b[..chunk.len()].copy_from_slice(chunk);
-                for (w, c) in y.iter_mut().zip(words(&b)) {
-                    *w ^= c;
-                }
-                mul(&mut y, &self.h);
+    /// GHASH: `part` absorbed into `y`, padded to whole blocks (only a
+    /// last part may end inside one).
+    pub fn ghash(&self, y: &mut [u32; 4], part: &[u8]) {
+        for chunk in part.chunks(16) {
+            let mut b = [0u8; 16];
+            b[..chunk.len()].copy_from_slice(chunk);
+            for (w, c) in y.iter_mut().zip(words(&b)) {
+                *w ^= c;
             }
-        };
-        absorb(aad);
-        absorb(text);
+            mul(y, &self.h);
+        }
+    }
+
+    /// The tag, from `y` once the associated data and the text are in:
+    /// their lengths in bits absorbed, masked with E(K, J0).
+    pub fn tag_of(&self, nonce: &[u8; 12], y: &[u32; 4], aad: usize, text: usize) -> [u8; 16] {
+        let mut y = *y;
         let mut lengths = [0u8; 16];
-        lengths[4..8].copy_from_slice(&((aad.len() as u32) << 3).to_be_bytes());
-        lengths[12..].copy_from_slice(&((text.len() as u32) << 3).to_be_bytes());
-        absorb(&lengths);
+        lengths[4..8].copy_from_slice(&((aad as u32) << 3).to_be_bytes());
+        lengths[12..].copy_from_slice(&((text as u32) << 3).to_be_bytes());
+        self.ghash(&mut y, &lengths);
         let mut tag = self.counter(nonce, 1);
         for (i, t) in tag.iter_mut().enumerate() {
             *t ^= (y[i / 4] >> (24 - 8 * (i % 4))) as u8;
         }
         tag
+    }
+
+    /// GHASH over the associated data and the cipher text, then the tag.
+    fn tag(&self, nonce: &[u8; 12], aad: &[u8], text: &[u8]) -> [u8; 16] {
+        let mut y = [0u32; 4];
+        self.ghash(&mut y, aad);
+        self.ghash(&mut y, text);
+        self.tag_of(nonce, &y, aad.len(), text.len())
     }
 
     /// E(K, nonce || i).
@@ -93,10 +102,11 @@ impl Gcm {
         b
     }
 
-    /// The key stream from counter 2 on, over `data`.
-    fn ctr(&self, nonce: &[u8; 12], data: &mut [u8]) {
+    /// The key stream over `data`, which starts at block `first` of the
+    /// text (counter `first` + 2).
+    pub fn ctr(&self, nonce: &[u8; 12], data: &mut [u8], first: u32) {
         for (i, chunk) in data.chunks_mut(16).enumerate() {
-            let s = self.counter(nonce, i as u32 + 2);
+            let s = self.counter(nonce, first + i as u32 + 2);
             for (d, k) in chunk.iter_mut().zip(s) {
                 *d ^= k;
             }
@@ -105,7 +115,7 @@ impl Gcm {
 
     /// Encrypt `data` in place; the tag.
     pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
-        self.ctr(nonce, data);
+        self.ctr(nonce, data, 0);
         self.tag(nonce, aad, data)
     }
 
@@ -117,7 +127,7 @@ impl Gcm {
         if !crate::same(&good, tag) {
             return false;
         }
-        self.ctr(nonce, data);
+        self.ctr(nonce, data, 0);
         true
     }
 }
