@@ -121,20 +121,6 @@ It sends the file to the same update page.
   [docs/jtag-debrick.md](docs/jtag-debrick.md). Once lapin is in, an
   update can no longer do this.
 
-### What has been tried, and what has not
-
-We would rather you knew:
-
-- One rabbit runs lapin. It got it over the network, from an older
-  firmware of this repository, and has been updated several times since.
-- The road above, through the update page, has been run in the emulator
-  (see below) from Violet's original firmware, from the older firmware
-  and from lapin, with a fast flash chip and with the slowest the chip's
-  manual allows. It has not yet been walked on a real rabbit.
-- The rescue network has only run in the emulator so far.
-
-If you try it, [tell us how it went](https://github.com/uplg/nabgcc/issues).
-
 ## What lapin changes
 
 | | The old firmware | lapin |

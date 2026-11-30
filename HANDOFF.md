@@ -10,6 +10,20 @@ both untouched by the C firmware build:
 
 Nothing here has been on a real rabbit.
 
+## Next, as Léonard sees it (2026-11-30)
+
+- **Flashing from a browser, over the network.** The dream: the user
+  types the rabbit's address on their network into a web page and
+  flashes from there, no setup mode, no command line. To look into
+  first: whether Violet's firmware or the C firmware can already take a
+  firmware over the air by themselves, without garenne. A later piece
+  of work.
+- **Probably a repository of its own** for lapin and the emulator: this
+  one is a fork of RedoXyde's port, and a complete rewrite is unlikely
+  to be taken upstream. Proposing it to RedoXyde all the same is an
+  option to keep in mind.
+
+## Running it
 ## Running it
 
     cd tools/emu && cargo test --release          # the C firmware (r3), about a minute
