@@ -186,6 +186,7 @@ const R2: Limbs = power_of_r(2, &P);
 /// it; it is a residual leak, small against the noise of a radio
 /// exchange, and is accepted.
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[optimize(speed)]
 #[inline(never)]
 fn mont_mul(a: &Limbs, b: &Limbs) -> Limbs {
     let mut t = [0u32; 10];
@@ -491,6 +492,7 @@ impl Point {
     /// (additions and subtractions correct by masks, the product
     /// reduces by one), so the time does not depend on the points; but
     /// see `mont_mul` for what the ARM7's multiplier does.
+    #[optimize(speed)]
     pub fn add(&self, o: &Point) -> Point {
         let b = Fe(B_MONT);
         let triple = |v: &Fe| v.add(v).add(v);
@@ -592,6 +594,7 @@ impl Mul {
 
     /// Up to `n` units of work (a table entry, or a digit: four
     /// doublings and an addition); the product once done.
+    #[optimize(speed)]
     pub fn step(&mut self, n: usize) -> Option<Point> {
         let mut n = n;
         while n > 0 && self.entries > 0 {
