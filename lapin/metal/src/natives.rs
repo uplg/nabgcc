@@ -3,16 +3,18 @@
 
 use crate::{Answer, Arg, Auth, Host, Motor, NIL, SYS_CBTCP, Vm, int, op, pnt, val};
 
-/// The inverse modulo 256 of an odd byte, for `crypt`: Newton's
-/// iteration, each step doubling the bits that are right (an odd `b` is
-/// its own inverse to three bits). The C has a table of 128.
-fn inv8(b: u8) -> u8 {
-    let mut x = b;
-    for _ in 0..2 {
-        x = x.wrapping_mul(2u8.wrapping_sub(b.wrapping_mul(x)));
-    }
-    x
-}
+/// Multiplicative inverses modulo 256 of the odd bytes, for `crypt`
+/// (a table: Newton's iteration for each byte made `crypt` twice as
+/// slow as the C's, `tests/versus.rs`).
+const INV8: [u8; 128] = [
+    1, 171, 205, 183, 57, 163, 197, 239, 241, 27, 61, 167, 41, 19, 53, 223, 225, 139, 173, 151, 25,
+    131, 165, 207, 209, 251, 29, 135, 9, 243, 21, 191, 193, 107, 141, 119, 249, 99, 133, 175, 177,
+    219, 253, 103, 233, 211, 245, 159, 161, 75, 109, 87, 217, 67, 101, 143, 145, 187, 221, 71, 201,
+    179, 213, 127, 129, 43, 77, 55, 185, 35, 69, 111, 113, 155, 189, 39, 169, 147, 181, 95, 97, 11,
+    45, 23, 153, 3, 37, 79, 81, 123, 157, 7, 137, 115, 149, 63, 65, 235, 13, 247, 121, 227, 5, 47,
+    49, 91, 125, 231, 105, 83, 117, 31, 33, 203, 237, 215, 89, 195, 229, 15, 17, 59, 93, 199, 73,
+    51, 85, 255,
+];
 
 /// The size of the settings sector.
 const SETTINGS: i32 = 4096;
@@ -819,7 +821,10 @@ fn crypt_bytes<const DECODE: bool>(
             let d = v.wrapping_sub(alpha).wrapping_mul(key);
             (d, d)
         } else {
-            (alpha.wrapping_add(v.wrapping_mul(inv8(key | 1))), v)
+            (
+                alpha.wrapping_add(v.wrapping_mul(INV8[(key >> 1) as usize])),
+                v,
+            )
         };
         if let Some(b) = heap.get_mut(at as usize) {
             *b = out;
@@ -873,25 +878,4 @@ pub(crate) fn clip(heap: &[u8], at: i32, len: i32) -> &[u8] {
     let start = start.min(heap.len());
     let end = start.saturating_add(len).min(heap.len());
     &heap[start..end]
-}
-
-#[cfg(test)]
-mod inverses {
-    /// Multiplicative inverses modulo 256 of the odd bytes, for `crypt`.
-    const INV8: [u8; 128] = [
-        1, 171, 205, 183, 57, 163, 197, 239, 241, 27, 61, 167, 41, 19, 53, 223, 225, 139, 173, 151,
-        25, 131, 165, 207, 209, 251, 29, 135, 9, 243, 21, 191, 193, 107, 141, 119, 249, 99, 133,
-        175, 177, 219, 253, 103, 233, 211, 245, 159, 161, 75, 109, 87, 217, 67, 101, 143, 145, 187,
-        221, 71, 201, 179, 213, 127, 129, 43, 77, 55, 185, 35, 69, 111, 113, 155, 189, 39, 169,
-        147, 181, 95, 97, 11, 45, 23, 153, 3, 37, 79, 81, 123, 157, 7, 137, 115, 149, 63, 65, 235,
-        13, 247, 121, 227, 5, 47, 49, 91, 125, 231, 105, 83, 117, 31, 33, 203, 237, 215, 89, 195,
-        229, 15, 17, 59, 93, 199, 73, 51, 85, 255,
-    ];
-
-    #[test]
-    fn newton_gives_the_c_table() {
-        for (i, &v) in INV8.iter().enumerate() {
-            assert_eq!(super::inv8(2 * i as u8 + 1), v);
-        }
-    }
 }

@@ -39,12 +39,13 @@ impl Coder<'_> {
     #[inline(always)]
     fn bit(&mut self, i: usize) -> bool {
         while self.state < 4096 {
-            let b = match self.data.get(self.at) {
-                Some(b) => *b,
-                None => {
-                    self.over += 1;
-                    0
-                }
+            // Indexed, not `get`: in ARM code that would be a call into
+            // the library's Thumb, for every byte.
+            let b = if self.at < self.data.len() {
+                self.data[self.at]
+            } else {
+                self.over += 1;
+                0
             };
             self.at += 1;
             self.state = self.state << 8 | b as u32;
