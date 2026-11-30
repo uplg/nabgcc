@@ -1,6 +1,6 @@
 //! Wycheproof's vectors (`tests/wycheproof/*.txt`, cut down from
 //! C2SP/wycheproof by `import.py`) against the primitives TLS and the
-//! signed programs use: AES-128-GCM, ECDH and ECDSA on P-256 (DER as
+//! signed programs use: AES-128-GCM and CCM, ECDH and ECDSA on P-256 (DER as
 //! TLS carries it, r and s as the programs do), HKDF and HMAC with
 //! SHA-256. A "valid" vector must pass, an "invalid" one must fail; an
 //! "acceptable" one may do either (and the count of each is printed).
@@ -83,6 +83,36 @@ fn aes_gcm() {
     }
     assert!(all.len() > 60);
     eprintln!("aes_gcm: {} vectors, {acceptable} acceptable", all.len());
+}
+
+#[test]
+fn aes_ccm() {
+    let mut acceptable = 0;
+    let all = vectors("aes_ccm");
+    for (result, f) in &all {
+        let (key, iv, aad, msg, ct, tag) = (
+            hex(&f[1]),
+            hex(&f[2]),
+            hex(&f[3]),
+            hex(&f[4]),
+            hex(&f[5]),
+            hex(&f[6]),
+        );
+        let aes = lapin_core::aes::Aes::new(key[..].try_into().unwrap());
+        let mut data = ct.clone();
+        let mut good = vec![0u8; tag.len()];
+        lapin_core::aes::ccm_tag(&aes, &iv, &aad, &mut data, true, &mut good);
+        let ok = lapin_core::same(&good, &tag) && data == msg;
+        judge("aes_ccm", result, &f[0], ok, &mut acceptable);
+        if result == "valid" {
+            let mut sealed = msg.clone();
+            let mut t = vec![0u8; tag.len()];
+            lapin_core::aes::ccm_tag(&aes, &iv, &aad, &mut sealed, false, &mut t);
+            assert_eq!((sealed, t), (ct.clone(), tag.clone()), "{}", f[0]);
+        }
+    }
+    assert!(all.len() > 20);
+    eprintln!("aes_ccm: {} vectors, {acceptable} acceptable", all.len());
 }
 
 #[test]

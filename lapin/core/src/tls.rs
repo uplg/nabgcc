@@ -43,6 +43,7 @@
 //! Certificate), post-handshake authentication, HelloRetryRequest,
 //! TLS 1.2 and below, compression, record padding on send.
 
+use crate::aes::{Aes, ccm_tag};
 use crate::gcm::Gcm;
 use crate::same;
 use crate::sha256::{Sha256, hkdf_expand, hmac, sha256};
@@ -59,8 +60,19 @@ pub const HANDSHAKE_MAX: usize = 12 * 1024;
 /// What waits to be sent: the handshake's messages, alerts, and the
 /// application's sealed records.
 pub const OUTPUT_MAX: usize = 4096;
-/// A record's overhead on send: header, inner content type, tag.
+/// A record's overhead on send, at most: header, inner content type,
+/// tag.
 pub const OVERHEAD: usize = 5 + 1 + 16;
+/// A HelloRetryRequest's cookie, the longest kept (RFC 8446 allows up
+/// to 65 535 bytes; a server's are a few dozen).
+pub const COOKIE_MAX: usize = 255;
+
+/// The cipher suites, in the order offered: AES-128-GCM first (what
+/// every server speaks), then AES-128-CCM and CCM_8 (the IoT profile's,
+/// draft-ietf-uta-tls13-iot-profile, on the AES-CCM of CCMP).
+pub const AES_128_GCM: u16 = 0x1301;
+pub const AES_128_CCM: u16 = 0x1304;
+pub const AES_128_CCM_8: u16 = 0x1305;
 
 // Content types.
 const CHANGE_CIPHER_SPEC: u8 = 20;
@@ -125,25 +137,75 @@ enum Phase {
     Failed,
 }
 
+/// A suite's cipher.
+enum Aead {
+    Gcm(Gcm),
+    /// AES-CCM, its tag 16 or 8 bytes.
+    Ccm(Aes, usize),
+}
+
 /// One direction's protection.
 struct Keys {
-    gcm: Gcm,
+    aead: Aead,
+    suite: u16,
     iv: [u8; 12],
     seq: u64,
     secret: [u8; 32],
 }
 
 impl Keys {
-    fn new(secret: [u8; 32]) -> Keys {
+    fn new(secret: [u8; 32], suite: u16) -> Keys {
         let mut key = [0u8; 16];
         let mut iv = [0u8; 12];
         expand_label(&secret, b"key", &[], &mut key);
         expand_label(&secret, b"iv", &[], &mut iv);
         Keys {
-            gcm: Gcm::new(&key),
+            aead: match suite {
+                AES_128_GCM => Aead::Gcm(Gcm::new(&key)),
+                AES_128_CCM => Aead::Ccm(Aes::new(&key), 16),
+                _ => Aead::Ccm(Aes::new(&key), 8),
+            },
+            suite,
             iv,
             seq: 0,
             secret,
+        }
+    }
+
+    fn tag_len(&self) -> usize {
+        match self.aead {
+            Aead::Gcm(_) => 16,
+            Aead::Ccm(_, t) => t,
+        }
+    }
+
+    /// Encrypt `text` in place under the next nonce, `head` the record's
+    /// header; the tag into `tag`.
+    fn seal(&mut self, head: &[u8], text: &mut [u8], tag: &mut [u8]) {
+        let nonce = self.nonce();
+        match &self.aead {
+            Aead::Gcm(g) => tag.copy_from_slice(&g.seal(&nonce, head, text)),
+            Aead::Ccm(a, _) => ccm_tag(a, &nonce, head, text, false, tag),
+        }
+    }
+
+    /// Decrypt `text` in place if `tag` holds; false (and nothing of
+    /// the text kept) if not.
+    fn open(&mut self, head: &[u8], text: &mut [u8], tag: &[u8]) -> bool {
+        let nonce = self.nonce();
+        match &self.aead {
+            Aead::Gcm(g) => g.open(&nonce, head, text, tag),
+            Aead::Ccm(a, t) => {
+                // CCM's tag is over the plain text: deciphered first, and
+                // wiped if the tag does not hold.
+                let mut good = [0u8; 16];
+                ccm_tag(a, &nonce, head, text, true, &mut good[..*t]);
+                let ok = same(&good[..*t], tag);
+                if !ok {
+                    text.fill(0);
+                }
+                ok
+            }
         }
     }
 
@@ -162,7 +224,7 @@ impl Keys {
     fn update(&mut self) {
         let mut next = [0u8; 32];
         expand_label(&self.secret, b"traffic upd", &[], &mut next);
-        *self = Keys::new(next);
+        *self = Keys::new(next, self.suite);
     }
 }
 
@@ -268,6 +330,15 @@ pub struct Tls {
     /// The message just handled changed the keys: no byte of the same
     /// record may follow it.
     boundary: bool,
+    /// The suite the server chose.
+    suite: u16,
+    /// Our key share, x then y, for a second ClientHello.
+    share: [u8; 64],
+    /// A HelloRetryRequest came (one may).
+    retried: bool,
+    /// The most plain text a record of ours may carry: the server's
+    /// record_size_limit (RFC 8449), less the content type.
+    send_max: usize,
     handshake_secret: [u8; 32],
     client_hs: [u8; 32],
     server_hs: [u8; 32],
@@ -307,6 +378,10 @@ impl Tls {
             sni_len: 0,
             certificate_requested: false,
             boundary: false,
+            suite: 0,
+            share: [0; 64],
+            retried: false,
+            send_max: PLAIN_MAX,
             handshake_secret: [0; 32],
             client_hs: [0; 32],
             server_hs: [0; 32],
@@ -336,6 +411,8 @@ impl Tls {
         self.sni_len = 0;
         self.certificate_requested = false;
         self.boundary = false;
+        self.retried = false;
+        self.send_max = PLAIN_MAX;
         self.handshake_secret = [0; 32];
         self.client_hs = [0; 32];
         self.server_hs = [0; 32];
@@ -407,7 +484,13 @@ impl Tls {
         match self.phase {
             Phase::KeyGen => {
                 if let Some(share) = self.mul.step(units) {
-                    self.client_hello(&share);
+                    match share.to_bytes() {
+                        Some(xy) => {
+                            self.share = xy;
+                            self.client_hello(&[]);
+                        }
+                        None => self.fail(INTERNAL_ERROR),
+                    }
                 }
             }
             Phase::Ecdh => {
@@ -511,17 +594,17 @@ impl Tls {
             };
         }
         if let Some(keys) = self.read.as_mut() {
-            if kind != APPLICATION || len < 5 + 17 {
+            let t = keys.tag_len();
+            if kind != APPLICATION || len < 5 + 1 + t {
                 return Err(UNEXPECTED_MESSAGE);
             }
-            let nonce = keys.nonce();
             let (head, body) = self.rec.split_at_mut(5);
-            let (text, tag) = body[..len - 5].split_at_mut(len - 5 - 16);
-            if !keys.gcm.open(&nonce, head, text, tag) {
+            let (text, tag) = body[..len - 5].split_at_mut(len - 5 - t);
+            if !keys.open(head, text, tag) {
                 return Err(BAD_RECORD_MAC);
             }
             // The inner type is the last byte that is not zero.
-            end = len - 16;
+            end = len - t;
             loop {
                 end -= 1;
                 if end < 5 {
@@ -608,7 +691,32 @@ impl Tls {
         match (self.phase, self.hs[0]) {
             (Phase::ServerHello, 2) => {
                 let mut share = [0u8; 64];
-                server_hello(body, &mut share)?;
+                let hello = server_hello(body, &mut share)?;
+                if self.retried && hello.suite != self.suite {
+                    return Err(ILLEGAL_PARAMETER);
+                }
+                self.suite = hello.suite;
+                if hello.retry {
+                    // A HelloRetryRequest (RFC 8446, 4.1.4): one only, and
+                    // for a cookie only (our one group's share was sent).
+                    let cookie = hello.cookie.ok_or(ILLEGAL_PARAMETER)?;
+                    if self.retried {
+                        return Err(UNEXPECTED_MESSAGE);
+                    }
+                    self.retried = true;
+                    // The first ClientHello becomes its hash (4.4.1).
+                    let first = self.transcript.clone().finish();
+                    self.transcript = Sha256::new();
+                    self.transcript.update(&[254, 0, 0, 32]);
+                    self.transcript.update(&first);
+                    self.transcript.update(&self.hs[..end]);
+                    let mut c = [0u8; COOKIE_MAX];
+                    c[..cookie.len()].copy_from_slice(cookie);
+                    let n = cookie.len();
+                    self.client_hello(&c[..n]);
+                    self.boundary = true;
+                    return Ok(());
+                }
                 let point = Point::from_bytes(&share).ok_or(ILLEGAL_PARAMETER)?;
                 self.transcript.update(&self.hs[..end]);
                 self.mul.reset(&point, &self.scalar);
@@ -625,10 +733,17 @@ impl Tls {
                     // Our server_name acknowledged, the server's groups
                     // (which it may tell; nothing to do with them), or
                     // the certificate type it chose of the two offered.
-                    let ok = match kind {
-                        0 => data.b.is_empty(),
-                        10 => true,
-                        20 => data.b == [2] || data.b == [0],
+                    let ok = match (kind, data.b) {
+                        (0, []) => true,
+                        (10, _) => true,
+                        (20, [2] | [0]) => true,
+                        // record_size_limit: at least 64 (RFC 8449, 4),
+                        // the content type counted in it.
+                        (0x1C, [hi, lo]) if (*hi as usize) << 8 | *lo as usize >= 64 => {
+                            let limit = (*hi as usize) << 8 | *lo as usize;
+                            self.send_max = (limit - 1).min(PLAIN_MAX);
+                            true
+                        }
                         _ => false,
                     };
                     if !ok {
@@ -704,13 +819,11 @@ impl Tls {
         Ok(())
     }
 
-    /// Our key share is made: the ClientHello.
-    fn client_hello(&mut self, share: &Point) {
-        let Some(xy) = share.to_bytes() else {
-            return self.fail(INTERNAL_ERROR);
-        };
+    /// Our key share is made: the ClientHello; again after a
+    /// HelloRetryRequest, with its `cookie`.
+    fn client_hello(&mut self, cookie: &[u8]) {
         let n = self.sni_len;
-        let mut m = [0u8; 168 + 64];
+        let mut m = [0u8; 192 + 64 + 4 + COOKIE_MAX];
         let mut at = 0;
         let mut put = |bytes: &[u8]| {
             m[at..at + bytes.len()].copy_from_slice(bytes);
@@ -719,8 +832,8 @@ impl Tls {
         // Lengths filled in below, once known.
         put(&[1, 0, 0, 0, 3, 3]);
         put(&self.random);
-        // No session id, one suite, no compression.
-        put(&[0, 0, 2, 0x13, 0x01, 1, 0, 0, 0]);
+        // No session id, three suites, no compression.
+        put(&[0, 0, 6, 0x13, 0x01, 0x13, 0x04, 0x13, 0x05, 1, 0, 0, 0]);
         if n > 0 {
             put(&[0, 0, 0, n as u8 + 5, 0, n as u8 + 3, 0, 0, n as u8]);
             put(&self.sni[..n]);
@@ -733,15 +846,22 @@ impl Tls {
         put(&[0, 0x0D, 0, 4, 0, 2, 4, 3]);
         // server_certificate_type (RFC 7250): a raw public key, or X.509.
         put(&[0, 0x14, 0, 3, 2, 2, 0]);
+        // record_size_limit (RFC 8449): the protocol's own, 2^14 + 1.
+        put(&[0, 0x1C, 0, 2, 0x40, 0x01]);
+        if !cookie.is_empty() {
+            let c = cookie.len() as u8;
+            put(&[0, 0x2C, 0, c + 2, 0, c]);
+            put(cookie);
+        }
         // key_share: one, secp256r1, uncompressed.
         put(&[0, 0x33, 0, 71, 0, 69, 0, 0x17, 0, 65, 4]);
-        put(&xy);
+        put(&self.share);
         let total = at;
         m[3] = (total - 4) as u8;
         m[2] = ((total - 4) >> 8) as u8;
-        let extensions = total - 47;
-        m[45] = (extensions >> 8) as u8;
-        m[46] = extensions as u8;
+        let extensions = total - 51;
+        m[49] = (extensions >> 8) as u8;
+        m[50] = extensions as u8;
         self.transcript.update(&m[..total]);
         self.send(HANDSHAKE, &m[..total]);
         self.phase = Phase::ServerHello;
@@ -754,8 +874,8 @@ impl Tls {
         self.handshake_secret = next_secret(&early, shared);
         self.client_hs = derive(&self.handshake_secret, b"c hs traffic", &hash);
         self.server_hs = derive(&self.handshake_secret, b"s hs traffic", &hash);
-        self.read = Some(Keys::new(self.server_hs));
-        self.write = Some(Keys::new(self.client_hs));
+        self.read = Some(Keys::new(self.server_hs, self.suite));
+        self.write = Some(Keys::new(self.client_hs, self.suite));
         self.phase = Phase::EncryptedExtensions;
         self.handshake();
     }
@@ -776,8 +896,8 @@ impl Tls {
         done[..4].copy_from_slice(&[20, 0, 0, 32]);
         done[4..].copy_from_slice(&finished(&self.client_hs, &self.transcript));
         self.send(HANDSHAKE, &done);
-        self.read = Some(Keys::new(server));
-        self.write = Some(Keys::new(client));
+        self.read = Some(Keys::new(server, self.suite));
+        self.write = Some(Keys::new(client, self.suite));
         self.handshake_secret = [0; 32];
         self.client_hs = [0; 32];
         self.server_hs = [0; 32];
@@ -789,21 +909,20 @@ impl Tls {
     /// there are keys. False if there is no room for it.
     fn send(&mut self, kind: u8, body: &[u8]) -> bool {
         let n = body.len();
-        let sealed = self.write.is_some();
-        let need = n + if sealed { OVERHEAD } else { 5 };
+        let need = n + self.write.as_ref().map_or(5, |k| 5 + 1 + k.tag_len());
         if self.out_len + need > OUTPUT_MAX {
             return false;
         }
         let o = &mut self.out[self.out_len..self.out_len + need];
+        let sealed = self.write.is_some();
         o[..3].copy_from_slice(&[if sealed { APPLICATION } else { kind }, 3, 3]);
         o[3..5].copy_from_slice(&((need - 5) as u16).to_be_bytes());
         o[5..5 + n].copy_from_slice(body);
         if let Some(keys) = self.write.as_mut() {
             o[5 + n] = kind;
-            let nonce = keys.nonce();
             let (head, rest) = o.split_at_mut(5);
             let (text, tag) = rest.split_at_mut(n + 1);
-            tag.copy_from_slice(&keys.gcm.seal(&nonce, head, text));
+            keys.seal(head, text, tag);
         }
         self.out_len += need;
         true
@@ -854,7 +973,7 @@ impl Tls {
             return 0;
         }
         let room = (OUTPUT_MAX - self.out_len).saturating_sub(OVERHEAD);
-        let n = data.len().min(room).min(PLAIN_MAX);
+        let n = data.len().min(room).min(self.send_max);
         if n > 0 {
             self.send(APPLICATION, &data[..n]);
         }
@@ -896,22 +1015,32 @@ fn extensions(mut list: Reader<'_>) -> Result<(), u8> {
     Ok(())
 }
 
-/// A ServerHello's body: the server's key share, x then y, into `xy`.
-fn server_hello(body: &[u8], xy: &mut [u8; 64]) -> Result<(), u8> {
+/// What a ServerHello (or a HelloRetryRequest) says.
+struct Hello<'a> {
+    suite: u16,
+    retry: bool,
+    cookie: Option<&'a [u8]>,
+}
+
+/// A ServerHello's body: the server's key share, x then y, into `xy`;
+/// or a HelloRetryRequest's.
+fn server_hello<'a>(body: &'a [u8], xy: &mut [u8; 64]) -> Result<Hello<'a>, u8> {
     let mut r = Reader { b: body };
     if r.number(2)? != 0x0303 {
         return Err(PROTOCOL_VERSION);
     }
     let random = r.take(32)?;
-    if random[..8] == RETRY && random == sha256(&[b"HelloRetryRequest"]) {
-        return Err(HANDSHAKE_FAILURE);
+    let retry = random[..8] == RETRY && random == sha256(&[b"HelloRetryRequest"]);
+    if !r.vector(1)?.b.is_empty() {
+        return Err(ILLEGAL_PARAMETER);
     }
-    if !r.vector(1)?.b.is_empty() || r.number(2)? != 0x1301 || r.number(1)? != 0 {
+    let suite = r.number(2)? as u16;
+    if !matches!(suite, AES_128_GCM | AES_128_CCM | AES_128_CCM_8) || r.number(1)? != 0 {
         return Err(ILLEGAL_PARAMETER);
     }
     let mut list = r.vector(2)?;
     r.end()?;
-    let (mut version, mut share, mut other) = (false, None, false);
+    let (mut version, mut share, mut other, mut cookie) = (false, None, false, None);
     while !list.b.is_empty() {
         let kind = list.number(2)?;
         let mut data = list.vector(2)?;
@@ -921,6 +1050,16 @@ fn server_hello(body: &[u8], xy: &mut [u8; 64]) -> Result<(), u8> {
                     return Err(ILLEGAL_PARAMETER);
                 }
                 version = true;
+            }
+            // A HelloRetryRequest's: the one group we offered and sent a
+            // share of is no change at all (4.2.8).
+            0x33 if retry => return Err(ILLEGAL_PARAMETER),
+            0x2C if retry && cookie.is_none() => {
+                let c = data.vector(2)?;
+                if c.b.is_empty() || c.b.len() > COOKIE_MAX {
+                    return Err(ILLEGAL_PARAMETER);
+                }
+                cookie = Some(c.b);
             }
             0x33 if share.is_none() => {
                 if data.number(2)? != 0x17 {
@@ -947,8 +1086,14 @@ fn server_hello(body: &[u8], xy: &mut [u8; 64]) -> Result<(), u8> {
     if other {
         return Err(UNSUPPORTED_EXTENSION);
     }
-    xy.copy_from_slice(share.ok_or(MISSING_EXTENSION)?);
-    Ok(())
+    if !retry {
+        xy.copy_from_slice(share.ok_or(MISSING_EXTENSION)?);
+    }
+    Ok(Hello {
+        suite,
+        retry,
+        cookie,
+    })
 }
 
 /// A Certificate's body: well formed, and in its first entry a P-256
@@ -1066,11 +1211,10 @@ mod trace {
     /// Open a whole record with `keys`: its inner content type and text.
     fn open(keys: &mut Keys, record: &str) -> (u8, Vec<u8>) {
         let mut r = hex(record);
-        let nonce = keys.nonce();
         let (head, body) = r.split_at_mut(5);
         let n = body.len() - 16;
         let (text, tag) = body.split_at_mut(n);
-        assert!(keys.gcm.open(&nonce, head, text, tag));
+        assert!(keys.open(head, text, tag));
         let mut text = text.to_vec();
         while text.last() == Some(&0) {
             text.pop();
@@ -1102,7 +1246,7 @@ mod trace {
         let s_hs = derive(&handshake, b"s hs traffic", &hash);
         assert_eq!(c_hs, h32(C_HS));
         assert_eq!(s_hs, h32(S_HS));
-        let mut server = Keys::new(s_hs);
+        let mut server = Keys::new(s_hs, AES_128_GCM);
         let (mut key, mut iv) = ([0u8; 16], [0u8; 12]);
         expand_label(&s_hs, b"key", &[], &mut key);
         expand_label(&s_hs, b"iv", &[], &mut iv);
@@ -1136,11 +1280,15 @@ mod trace {
         assert_eq!(client_finished, h32(CLIENT_FINISHED));
         let mut message = std::vec![20, 0, 0, 32];
         message.extend_from_slice(&client_finished);
-        let record = seal(Keys::new(c_hs), HANDSHAKE, &crate::tests_hex(&message));
+        let record = seal(
+            Keys::new(c_hs, AES_128_GCM),
+            HANDSHAKE,
+            &crate::tests_hex(&message),
+        );
         assert_eq!(record, hex(CLIENT_FINISHED_RECORD));
 
         // The application's records: the ticket, then data, each way.
-        let mut server = Keys::new(s_ap);
+        let mut server = Keys::new(s_ap, AES_128_GCM);
         assert_eq!(server.iv.to_vec(), hex(S_AP_IV));
         for (secret, expected) in [(s_ap, S_AP_KEY), (c_ap, C_AP_KEY)] {
             expand_label(&secret, b"key", &[], &mut key);
@@ -1151,9 +1299,9 @@ mod trace {
             open(&mut server, SERVER_DATA_RECORD),
             (APPLICATION, hex(SERVER_DATA))
         );
-        let mut client = Keys::new(c_ap);
+        let mut client = Keys::new(c_ap, AES_128_GCM);
         assert_eq!(client.iv.to_vec(), hex(C_AP_IV));
-        let sealed = seal(Keys::new(c_ap), APPLICATION, CLIENT_DATA);
+        let sealed = seal(Keys::new(c_ap, AES_128_GCM), APPLICATION, CLIENT_DATA);
         assert_eq!(sealed, hex(CLIENT_DATA_RECORD));
         assert_eq!(
             open(&mut client, CLIENT_DATA_RECORD),

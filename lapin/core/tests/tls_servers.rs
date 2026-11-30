@@ -178,6 +178,36 @@ fn openssl_s_server() {
     assert!(got.is_empty());
 }
 
+/// The IoT profile's suites, the only ones OpenSSL is let offer, and a
+/// server that wants a cookie first (a HelloRetryRequest, RFC 8446
+/// 4.2.2): the client answers it.
+#[test]
+fn openssl_s_server_with_ccm_and_a_cookie() {
+    if !installed("openssl") {
+        return;
+    }
+    let dir = scratch("openssl-ccm");
+    let pin = material(&dir);
+    for (suite, extra) in [
+        // OpenSSL counts an 8-byte tag below its default security
+        // level: it is to be let down for it to offer CCM_8.
+        (
+            "TLS_AES_128_CCM_8_SHA256",
+            &["-cipher", "ALL:@SECLEVEL=0"][..],
+        ),
+        ("TLS_AES_128_CCM_SHA256", &[][..]),
+        ("TLS_AES_128_GCM_SHA256", &["-stateless"][..]),
+    ] {
+        let mut args = vec!["-ciphersuites", suite];
+        args.extend_from_slice(extra);
+        let server = openssl_server(&dir, free_port(), &args);
+        let (got, state) = exchange(server.port, b"", &pin, b"GET / HTTP/1.0\r\n\r\n", b"");
+        let text = String::from_utf8_lossy(&got);
+        assert!(text.starts_with("HTTP/1.0 200"), "{suite} {state} {text}");
+        assert!(text.contains(suite), "{suite}: {text}");
+    }
+}
+
 /// OpenSSL 3.2 and later can show the key bare (RFC 7250) when the
 /// client offers it, as the rabbit does.
 #[test]

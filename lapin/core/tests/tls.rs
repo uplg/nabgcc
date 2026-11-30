@@ -397,14 +397,34 @@ fn a_downgrade_to_tls12_is_refused() {
 }
 
 #[test]
-fn a_hello_retry_request_is_refused() {
+fn a_hello_retry_request_for_a_cookie_and_only_that() {
     let hrr = lapin_core::sha256::sha256(&[b"HelloRetryRequest"]);
+    let version = [0, 0x2B, 0, 2, 3, 4];
+    // Asking for our one group again: no change, refused.
     let mut c = started();
     c.input(&server_hello(
         hrr,
-        &[0, 0x2B, 0, 2, 3, 4, 0, 0x33, 0, 2, 0, 0x17],
+        &[&version[..], &[0, 0x33, 0, 2, 0, 0x17]].concat(),
     ));
-    assert_eq!(c.state(), -(tls::HANDSHAKE_FAILURE as i32));
+    assert_eq!(c.state(), -(tls::ILLEGAL_PARAMETER as i32));
+    // Asking for nothing: no change either.
+    let mut c = started();
+    c.input(&server_hello(hrr, &version));
+    assert_eq!(c.state(), -(tls::ILLEGAL_PARAMETER as i32));
+    // A cookie: a second ClientHello, which carries it.
+    let cookie = [0, 0x2C, 0, 6, 0, 4, 0xC0, 0x0C, 0x1E, 0x55];
+    let mut c = started();
+    let first = c.output().to_vec();
+    c.sent(first.len());
+    c.input(&server_hello(hrr, &[&version[..], &cookie].concat()));
+    assert_eq!(c.state(), tls::HANDSHAKING);
+    let second = c.output().to_vec();
+    assert!(second.windows(10).any(|w| w == cookie), "{second:02x?}");
+    // Its key share is the first one's.
+    assert_eq!(second[second.len() - 64..], first[first.len() - 64..]);
+    // A second HelloRetryRequest is one too many.
+    c.input(&server_hello(hrr, &[&version[..], &cookie].concat()));
+    assert_eq!(c.state(), -(tls::UNEXPECTED_MESSAGE as i32));
 }
 
 #[test]

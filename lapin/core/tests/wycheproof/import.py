@@ -33,6 +33,16 @@ for g in load("aes_gcm_test")["testGroups"]:
         rows.append((t["result"], t["tcId"], t["key"], t["iv"], h(t["aad"]), h(t["msg"]), h(t["ct"]), t["tag"]))
 write("aes_gcm", "result tcId key iv aad msg ct tag", rows)
 
+# AES-CCM with a 128-bit key, a 96-bit nonce and a 64- or 128-bit tag:
+# TLS 1.3's CCM_8 and CCM. (CCMP's 104-bit nonce is not in Wycheproof.)
+rows = []
+for g in load("aes_ccm_test")["testGroups"]:
+    if g["keySize"] != 128 or g["ivSize"] != 96 or g["tagSize"] not in (64, 128):
+        continue
+    for t in g["tests"]:
+        rows.append((t["result"], t["tcId"], t["key"], t["iv"], h(t["aad"]), h(t["msg"]), h(t["ct"]), t["tag"]))
+write("aes_ccm", "result tcId key iv aad msg ct tag", rows)
+
 # ECDH on P-256, the peer's point as encoded in TLS's key share.
 rows = []
 for g in load("ecdh_secp256r1_ecpoint_test")["testGroups"]:

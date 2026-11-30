@@ -200,30 +200,57 @@ pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> Block {
 /// CCM with an 8-byte tag and 13-byte nonce, as CCMP uses it: encrypts
 /// (or decrypts) `data` in place and returns the tag over the plain text.
 pub fn ccm(aes: &Aes, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bool) -> [u8; 8] {
-    let counter = |i: u16| {
+    let mut tag = [0u8; 8];
+    ccm_tag(aes, nonce, aad, data, decrypt, &mut tag);
+    tag
+}
+
+/// CCM (RFC 3610) as CCMP and TLS 1.3 use it: a nonce of 12 or 13 bytes
+/// (the length field takes the rest of the block's 15), associated data
+/// shorter than 65 280 bytes, the tag `tag.len()` bytes (8 or 16), over
+/// the plain text. Encrypts or decrypts `data` in place.
+pub fn ccm_tag(
+    aes: &Aes,
+    nonce: &[u8],
+    aad: &[u8],
+    data: &mut [u8],
+    decrypt: bool,
+    tag: &mut [u8],
+) {
+    let l = 15 - nonce.len();
+    // A block: `flags`, the nonce, then `n` in the last `l` bytes.
+    let block = |flags: u8, n: usize| {
         let mut a = [0u8; 16];
-        a[0] = 0x01;
-        a[1..14].copy_from_slice(nonce);
-        a[14..].copy_from_slice(&i.to_be_bytes());
+        a[0] = flags;
+        a[1..16 - l].copy_from_slice(nonce);
+        for (k, b) in a[16 - l..].iter_mut().rev().enumerate() {
+            *b = (n >> (8 * k)) as u8;
+        }
+        a
+    };
+    let counter = |i: usize| {
+        let mut a = block(l as u8 - 1, i);
         aes.encrypt(&mut a);
         a
     };
-    let mut x = [0u8; 16];
-    x[0] = 0x59;
-    x[1..14].copy_from_slice(nonce);
-    x[14..].copy_from_slice(&(data.len() as u16).to_be_bytes());
+    let adata = if aad.is_empty() { 0 } else { 0x40 };
+    let mut x = block(
+        adata | ((tag.len() as u8 - 2) / 2) << 3 | (l as u8 - 1),
+        data.len(),
+    );
     aes.encrypt(&mut x);
-    // The associated data, with its length in front, in whole blocks.
+    // The associated data, with its length in front, in whole blocks
+    // (none at all when there is none).
     let head = (aad.len() as u16).to_be_bytes();
     let mut rest = head.iter().chain(aad).peekable();
-    while rest.peek().is_some() {
+    while adata != 0 && rest.peek().is_some() {
         for (slot, b) in x.iter_mut().zip(&mut rest) {
             *slot ^= b;
         }
         aes.encrypt(&mut x);
     }
     for (i, chunk) in data.chunks_mut(16).enumerate() {
-        let s = counter(i as u16 + 1);
+        let s = counter(i + 1);
         if decrypt {
             add_into(chunk, &s);
         }
@@ -234,7 +261,9 @@ pub fn ccm(aes: &Aes, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bo
         }
     }
     let s0 = counter(0);
-    core::array::from_fn(|i| x[i] ^ s0[i])
+    for (i, t) in tag.iter_mut().enumerate() {
+        *t = x[i] ^ s0[i];
+    }
 }
 
 fn add_into(a: &mut [u8], b: &[u8]) {

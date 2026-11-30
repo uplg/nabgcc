@@ -17,6 +17,7 @@
 
 use std::sync::OnceLock;
 
+use lapin_core::aes::{Aes, ccm_tag};
 use lapin_core::gcm::Gcm;
 use lapin_core::p256::{self, Mul, Point};
 use lapin_core::sha256::{Sha256, hmac, sha256};
@@ -62,6 +63,10 @@ pub fn identity() -> &'static Identity {
 /// One direction's protection, as the server sees it.
 struct Seal {
     gcm: Gcm,
+    aes: Aes,
+    /// The suite: GCM, or CCM with a 16- or 8-byte tag.
+    tag: usize,
+    gcm_suite: bool,
     iv: [u8; 12],
     seq: u64,
     secret: [u8; 32],
@@ -82,12 +87,15 @@ fn next(secret: &[u8; 32], ikm: &[u8; 32]) -> [u8; 32] {
 }
 
 impl Seal {
-    fn new(secret: [u8; 32]) -> Seal {
+    fn new(secret: [u8; 32], suite: u16) -> Seal {
         let (mut key, mut iv) = ([0u8; 16], [0u8; 12]);
         label(&secret, b"key", &[], &mut key);
         label(&secret, b"iv", &[], &mut iv);
         Seal {
             gcm: Gcm::new(&key),
+            aes: Aes::new(&key),
+            tag: if suite == tls::AES_128_CCM_8 { 8 } else { 16 },
+            gcm_suite: suite == tls::AES_128_GCM,
             iv,
             seq: 0,
             secret,
@@ -99,14 +107,19 @@ impl Seal {
         let mut text = body.to_vec();
         text.push(kind);
         text.extend(std::iter::repeat_n(0, pad));
-        let len = text.len() + 16;
+        let len = text.len() + self.tag;
         let head = [23, 3, 3, (len >> 8) as u8, len as u8];
         let mut nonce = self.iv;
         for (a, b) in nonce[4..].iter_mut().zip(self.seq.to_be_bytes()) {
             *a ^= b;
         }
         self.seq += 1;
-        let tag = self.gcm.seal(&nonce, &head, &mut text);
+        let mut tag = vec![0u8; self.tag];
+        if self.gcm_suite {
+            tag.copy_from_slice(&self.gcm.seal(&nonce, &head, &mut text));
+        } else {
+            ccm_tag(&self.aes, &nonce, &head, &mut text, false, &mut tag);
+        }
         let mut r = head.to_vec();
         r.extend(text);
         r.extend(tag);
@@ -209,7 +222,10 @@ pub fn run(data: &[u8]) -> Outcome {
     ext.extend_from_slice(&share);
     let mut body = vec![3, 3];
     body.extend_from_slice(&input.array::<32>());
-    body.extend_from_slice(&[0, 0x13, 0x01, 0]);
+    let suite = [tls::AES_128_GCM, tls::AES_128_CCM, tls::AES_128_CCM_8][input.u8() as usize % 3];
+    body.push(0);
+    body.extend_from_slice(&suite.to_be_bytes());
+    body.push(0);
     body.extend(vector(2, &ext));
     if input.u8() & 7 == 7 {
         // A byte of it changed.
@@ -242,7 +258,7 @@ pub fn run(data: &[u8]) -> Outcome {
     let hs = next(&early, &x);
     let hash = transcript.clone().finish();
     let s_hs = derive(&hs, b"s hs traffic", &hash);
-    let mut seal = Seal::new(s_hs);
+    let mut seal = Seal::new(s_hs, suite);
 
     // The flight: each message right, or fuzzed bytes.
     let mut messages: Vec<Vec<u8>> = Vec::new();
@@ -313,7 +329,7 @@ pub fn run(data: &[u8]) -> Outcome {
     // Then anything, under the application keys.
     let hash = transcript.finish();
     let master = next(&hs, &[0; 32]);
-    let mut app = Seal::new(derive(&master, b"s ap traffic", &hash));
+    let mut app = Seal::new(derive(&master, b"s ap traffic", &hash), suite);
     for _ in 0..input.u8() % 8 {
         let kind = [23, 22, 21, 20, 0, 24][input.u8() as usize % 6];
         let body = match input.u8() % 4 {
@@ -328,7 +344,7 @@ pub fn run(data: &[u8]) -> Outcome {
         if kind == 22 && body.len() == 5 && body[0] == 24 && body[4] <= 1 {
             let mut s = [0u8; 32];
             label(&app.secret, b"traffic upd", &[], &mut s);
-            app = Seal::new(s);
+            app = Seal::new(s, suite);
         }
     }
     let out = [0u8; 300];
