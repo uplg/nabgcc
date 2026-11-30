@@ -45,6 +45,11 @@ entry number here) is not checked.
 
 ## In a browser
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/nabemu-dark.png">
+  <img src="../../docs/nabemu.png" alt="The emulator's page: the rabbit, its ears and its button, a tag for its nose, the access points around it and its serial console">
+</picture>
+
     web/build.sh                       # the module, the firmwares, the page (in web/dist)
     cd web && bun run dev              # then open the address it prints
     cd web && bun run test             # the module under bun, headless

@@ -160,6 +160,11 @@ access points of every kind, a home network, a server, and power cuts.
 The firmware cannot tell the difference. The exact file that goes into
 a rabbit runs in the emulator, on a laptop, in seconds.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/nabemu-dark.png">
+  <img src="docs/nabemu.png" alt="nabemu in a browser: lapin running in an emulated rabbit that has joined its Wi-Fi network, with its ears, its button, a tag for its nose, the access points around it and its serial console">
+</picture>
+
 That made three things possible:
 
 - **Proving lapin does what the old firmware does.** The same test

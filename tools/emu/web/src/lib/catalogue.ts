@@ -7,8 +7,8 @@ export interface Offer {
 }
 
 export const FIRMWARES: Offer[] = [
-  { file: "Nab-wpa23-gtk-r3.sim", name: "r3", about: "the released C firmware" },
   { file: "lapin-full.bin", name: "lapin", about: "the Rust firmware" },
+  { file: "Nab-wpa23-gtk-r3.sim", name: "r3", about: "the C firmware it replaced" },
 ];
 
 export const GARENNE: Offer = { file: "garenne.bin", name: "garenne", about: "the rabbit's application" };
