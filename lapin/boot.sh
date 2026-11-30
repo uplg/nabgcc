@@ -12,9 +12,17 @@
 #     the key typed there. In its list of networks, one that offers
 #     WPA3 says "WPA3": lapin tells it in the scan's rate set
 #     (RATES_WPA3, core/src/wifi.rs), the scan's code staying "WPA2".
+#   - boot.patch, since lapin 0.2: the setup page takes the keys the
+#     rabbit trusts (the server's pin, the program key) and forgets
+#     them (docs/lapin-natives.md), and the factory test (the button
+#     held eight seconds in setup mode, with the recording and WAV
+#     helpers only it used) is gone: lapin's selftest image does those
+#     checks, and the room went to TLS.
 #
-# Nothing else moves: with r3's BUILD and no change of words, the
-# compiler gives r3's bytecode back byte for byte (./boot.sh --check).
+# The compiler learns lapin's natives from natives.patch (their names,
+# numbers and types; mtl/mtl_linux itself is left as it is). Nothing
+# else moves: with r3's BUILD, no change of words and the same patched
+# compiler, r3's bytecode comes back byte for byte (./boot.sh --check).
 # Needs Docker (the Metal compiler is a 32-bit Linux program); run it
 # after changing the bytecode's source or BUILD, and commit boot.bc.
 set -eu
@@ -40,13 +48,16 @@ else
     [ "$(grep -c 'WPA2 / WPA3 encryption</td>' "$out/boot.mtl")" -eq 1 ]
     [ "$(grep -c '> WPA2 / WPA3</label>' "$out/boot.mtl")" -eq 1 ]
     [ "$(grep -c 'if rateset&0x8000 then "WPA3" else webcrypt' "$out/boot.mtl")" -eq 1 ]
+    patch -s "$out/boot.mtl" < lapin/boot.patch
 fi
 
 docker run --rm --platform linux/amd64 \
-    -v "$PWD/mtl/mtl_linux":/mtl:ro -v "$out":/out debian:trixie sh -c '
+    -v "$PWD/mtl/mtl_linux":/mtl:ro -v "$PWD/lapin/natives.patch":/natives.patch:ro \
+    -v "$out":/out debian:trixie sh -c '
     apt-get update -qq >/dev/null 2>&1 &&
-    apt-get install -y -qq --no-install-recommends g++-multilib make >/dev/null 2>&1 &&
-    cp -r /mtl /tmp/mtl && make -C /tmp/mtl clean comp >/dev/null 2>&1 &&
+    apt-get install -y -qq --no-install-recommends g++-multilib make patch >/dev/null 2>&1 &&
+    cp -r /mtl /tmp/mtl && patch -s -d /tmp/mtl -p1 < /natives.patch &&
+    make -C /tmp/mtl clean comp >/dev/null 2>&1 &&
     cd /out && /tmp/mtl/mtl_compiler boot.mtl boot.bc >/dev/null'
 
 if [ "${1:-}" = --check ]; then

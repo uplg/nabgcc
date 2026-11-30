@@ -1,0 +1,581 @@
+--- boot.mtl
++++ boot.mtl
+@@ -7,8 +7,6 @@
+ //var PORTAL2006;;	// uncomment to build the 2006 config portal pages
+ var BOOT;;
+ 
+-var AUDIOLIB;;
+-var RECLIB;;
+ 
+ ifdef SIMU
+ {
+@@ -1770,6 +1768,13 @@
+ Login: <code>"::"<LOGIN>"::"</code> &#183; Password: <code>"::"<PWD>"::"</code></p>
+ </details>
+ </div>
++<div class=\"card\">
++<label for=\"x\">Server key pin: SHA-256 of its key, 64 hex digits</label>
++<input name=\"x\" id=\"x\" placeholder=\""::"<KEYS>"::"\" autocapitalize=\"off\"/>
++<label for=\"y\">Program key: 130 hex digits, 04...</label>
++<input name=\"y\" id=\"y\" autocapitalize=\"off\"/>
++<fieldset><label><input type=\"checkbox\" name=\"q\" value=\"1\"/> Forget the server's keys and the rabbit's own key</label></fieldset>
++</div>
+ <button name=\"z\" value=\"1\">Save and start</button>
+ </form>
+ <p class=\"foot\"><a href=\"u.htm\">update the firmware</a> &#183; <a href=\"d.htm\">reboot</a><br/>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>
+@@ -1908,6 +1913,7 @@
+ 			["<KEY>" ""]::
+ 			["<FIRMWARE>" webip FIRMWARE]::
+ 			["<BUILD>" BUILD]::
++			["<KEYS>" let strnew 4 -> s in (load s 0 "conf.bin" 0xd00 4; if strcmp s "LKY1" then "none given" else "keys held: empty keeps them")]::
+ 
+ 			nil
+ 		page_a
+@@ -1926,8 +1932,16 @@
+ 	let strreplace val ":" "" -> val in
+ 	listtostr _useparammac val 0 12;;
+ 
++var keyx;;
++var keyy;;
++var keyq;;
++var keybad;;
++
+ fun useparam v val=
+-	if v=='a' then confSetstr CONF_SERVERURL val 40
++	if v=='x' then (set keyx=val; nil)
++	else if v=='y' then (set keyy=val; nil)
++	else if v=='q' then (set keyq=1; nil)
++	else if v=='a' then confSetstr CONF_SERVERURL val 40
+ 	else if v=='c' then confSet CONF_PROXYENABLE useparamcheck val 1
+ 	else if v=='d' then confSet CONF_PROXYIP useparamip val 4
+ 	else if v=='e' then confSet CONF_PROXYPORT atoibin2 val 2
+@@ -1985,6 +1999,12 @@
+ 		for l=args;l!=nil;tl l do let hd l->[n v] in
+ 			(useparam n v;Iecho n; Secho ":";Secho v;Secholn "<");
+ 		if args!=nil then confSave;
++		// lapin: the keys, from this page only (the firmware refuses
++		// them from a downloaded program); a key that does not read
++		// shows the error page.
++		set keybad=(if keyq!=nil then keysSet nil nil
++			else if (strlen keyx)||(strlen keyy) then keysSet keyx keyy
++			else 0)<0;
+ 		let confGetWifissid -> ssid in
+ 		let confGetWificrypt-> crypt in
+ 		let confGetWifikey0 -> key in
+@@ -2061,7 +2081,7 @@
+ 	(
+ 		Secho "page : "; Iecholn page;
+ 		updateconf args;
+-		if page==1 then httpdone
++		if page==1 then (if keybad then page_error else httpdone)
+ 		else if page==2 then httpflash req
+ 		else if page==3 then (reboot 0x0407FE58 0x13fb6754;nil)
+ 		else if page==4 then httpupgrade
+@@ -2235,171 +2255,8 @@
+ 	else strsub res i+strlen http_sep strlen res;;
+ 
+ //-------------------
+-ifdef AUDIOLIB {
+-
+-const WAV_IDLE=0;;
+-const WAV_RUN=1;;
+-const WAV_EOF=2;;
+-
+-const WAV_BUFFER_STARTSIZE=80000;;
+-const WAV_BUFFER_MAXSIZE=400000;;
+-
+-const WAV_END_TIMEOUT=500;;
+-const WAV_NET_TIMEOUT=10000;;
+-
+-
+-var wav_state=0;;
+-var wav_http;;
+-var wav_fifo;;
+-var wav_buffering;;
+-var wav_index;;
+-var wav_lasttime;;
+-var wav_lastnet;;
+-var wav_zeros;;
+-
+-fun wavgetzeros=
+-	if wav_zeros==nil then
+-	(
+-		set wav_zeros=strnew 2048;
+-		for i=0;i<2048 do strset wav_zeros i 0
+-	);
+-	wav_zeros;;
+-
+-fun wavstop =
+-	if wav_state!=WAV_IDLE then
+-	(
+-		playStop;
+-		if wav_http!=nil then httpabort wav_http;
+-		set wav_http=nil;
+-		set wav_state=WAV_IDLE
+-	);;
+ 
+-fun wavrunning =
+-	if wav_state==WAV_IDLE then 0
+-	else if wav_fifo==nil && wav_state==WAV_EOF && (time_ms-wav_lasttime>WAV_END_TIMEOUT) then
+-	(
+-		wavstop;
+-		0
+-	)
+-	else if wav_lasttime==nil then -1 else 1;;
+ 
+-fun _wavcb i =
+-	set wav_lasttime=time_ms;
+-//	Iecho i;Secho ":cbplay\n";
+-	if wav_fifo==nil then
+-	(
+-		if wav_state==WAV_EOF then playFeed nil nil nil
+-		else
+-		(
+-				if !wav_buffering then Secholn ">>>>buffering...............";
+-				set wav_buffering=1
+-		)
+-	)
+-	else
+-	(
+-		if wav_buffering && (wav_state==WAV_EOF || (slistlen wav_fifo)>=WAV_BUFFER_STARTSIZE)
+-			then set wav_buffering=0;
+-		if !wav_buffering then let hd wav_fifo -> sample in
+-		let strlen sample -> len in
+-		(
+-			if wav_index<len then 
+-				set wav_index=wav_index+playFeed sample /*Iecho*/ wav_index nil;
+-			if wav_index>=len then
+-			(
+-				set wav_index=0;
+-				set wav_fifo=tl wav_fifo;
+-				if wav_http!=nil then if (slistlen wav_fifo)<WAV_BUFFER_MAXSIZE then httpenable wav_http 1
+-			)
+-		)
+-	);
+-	0;;
+-
+-fun _wavstartnow =
+-	set wav_index=0;
+-	set wav_buffering=1;
+-	playStart 1024 #_wavcb;;
+-
+-fun wavstartlocal l=
+-	wavstop;
+-	set wav_fifo=conc l (wavgetzeros)::nil;
+-	set wav_state=if 1 then WAV_EOF else WAV_RUN;
+-	set wav_lasttime=time_ms;
+-	set wav_http=nil;
+-	_wavstartnow
+-	;;
+-
+-fun itobin4 i=strcatlist (ctoa i)::(ctoa i>>8)::(ctoa i>>16)::(ctoa i>>24)::nil;;
+-fun itobin2 i=strcatlist (ctoa i)::(ctoa i>>8)::nil;;
+-
+-fun mkwav freq channel bps=
+-	let strcatlist 
+-		"WAVEfmt "::(itobin4 0x12)::
+-			(itobin2 1)::(itobin2 channel)::
+-			(itobin4 freq)::(itobin4 freq*channel*bps/8)::
+-			(itobin2 channel*bps/8)::(itobin4 bps)::
+-		"data"::(itobin4 0)::nil -> c in
+-	strcatlist "RIFF"::(itobin4 (strlen c))::c::nil;;
+-
+-/*
+-fun _wavcbhttp httpreq req=
+-	set wav_lastnet=time_ms;
+-	if req==nil then
+-	(
+-		Secholn ">>>>>>>>>>>>>>>>>>>>>>>>>>>>><end of file";
+-		set wav_state=WAV_EOF;
+-		if wav_index==nil then
+-		(
+-			set wav_fifo=tl wav_fifo;
+-			if wav_fifo==nil then wavstop
+-			else _wavstartnow
+-		);
+-		0
+-	)
+-	else
+-	(
+-		set wav_fifo=conc wav_fifo req::nil;
+-		let slistlen wav_fifo -> n in
+-		if wav_index==nil && n>WAV_BUFFER_STARTSIZE then
+-		(
+-			set wav_fifo=tl wav_fifo;
+-			_wavstartnow
+-		)
+-		else if n>WAV_BUFFER_MAXSIZE then
+-		(
+-			Secholn "\n>>>>>>>>>>>>>>http wait";
+-			httpenable httpreq 0
+-		);
+-		nil
+-	);
+-	0;;
+-
+-fun wavstarthttp url =
+-	wavstop;
+-	set wav_fifo=nil;
+-	set wav_state=WAV_RUN;
+-	set wav_index=nil;
+-	set wav_buffering=1;
+-	set wav_lasttime=nil;
+-	set wav_lastnet=time_ms;
+-	set wav_http=httprequest "GET" url nil #_wavcbhttp HTTP_STREAM;;
+-
+-fun wavtime =
+-	if wav_http!=nil && wav_state==WAV_RUN && /*wav_fifo==nil &&*/ (time_ms-wav_lastnet>WAV_NET_TIMEOUT) then
+-	(
+-		if wav_http!=nil then
+-		(
+-			Secholn "####wavhttp abort";
+-			httpabort wav_http;
+-			set wav_http=nil;
+-			_wavcbhttp wav_http nil;
+-			0
+-		)
+-	);
+-	0;;
+-*/
+-}
+-
+-
+ //-------------------
+ 
+ //-------------------
+@@ -2746,327 +2603,48 @@
+ 
+ }
+ 
+-ifdef RECLIB {
+-var lrec;;
+-var recording=0;;
+ 
+-fun sqrt_ i i0 i1=
+-	let (i0+i1)>>1 -> m in
+-	if m==i0 then i0
+-	else if m*m>i then sqrt_ i i0 m else sqrt_ i m i1;;
+-fun sqrt i=sqrt_ i 0 256;;
+ 
+-var buff;;
+-var buffx;;
+-var buffy;;
+ 
+-fun cbrec s=
+-/*	if buff==nil then set buff=strnew 505*2;
+-	if buffx==nil then set buffx=strnew 505;
+-	if buffy==nil then set buffy=strnew 505*2;
+-	adp2wav buff 0 s 0 256;
+-//	wav2alaw buffx 0 buff 0 505*2 1;
+-//	alaw2wav buffy 0 buffx 0 505 1;
+-	set s=wav2adp strnew 256 0 buff 0 505*2;
+-*/
+-	Iecho strlen s; Secho "!";
+-	let Iecholn sqrt recVol s 0-> v in
+-	(
+-		led 1 if v>50 then 0xff else 0;
+-		led 2 if v>100 then 0xff else 0;
+-		led 3 if v>150 then 0xff else 0
+-	);
+-	set lrec=s::lrec;
+-	0;;
++ifdef BOOT {
+ 
+-fun itobin4 i=
+-	let strnew 4 -> s in
+-	(
+-		strset s 0 i;
+-		strset s 1 i>>8;
+-		strset s 2 i>>16;
+-		strset s 3 i>>24;
+-		s
+-	);;
+ 
+-fun liststrlen l r=	if l==nil then r else liststrlen tl l r+strlen hd l;;
+-
+-fun mkriff ldata=
+-	Secho "mkriff len=";
+-	let Iecholn liststrlen ldata 0 -> len in
+-	(strcatlist "RIFF"::(itobin4 len+52)::"WAVEfmt \$14\0\0\0\$11\0\1\0\$40\$1f\0\0\$d7\$0f\0\0\0\1\4\0\2\0\$f9\01"::
+-	"fact\4\0\0\0"::(itobin4 (len>>8)*505)::"data"::(itobin4 len)::nil)::ldata;;
+-
+-fun recstart =
+-	recStop;
+-	Secholn "record";
+-	set recording=1;
+-	set lrec=nil;
+-	recStart 8000 1024*60 #cbrec;;
++var start;;
+ 
+-fun recstop =
+-	set recording=0;
+-	recStop;;
+ 
+-fun recriff =
+-	let mkriff rev lrec nil -> res in
+-	(
+-		set lrec=nil;
+-		res
+-	);;
+ 
+-}
+ 
+ 
+ 
+-ifdef BOOT {
+-var midi_start=
+-"\$4d\$54\$68\$64\$00\$00\$00\$06\$00\$00\$00\$01\$01\$e0\$4d\$54\
+-\$72\$6b\$00\$00\$00\$d1\$00\$ff\$03\$08\$4e\$65\$77\$42\$6f\$6f\
+-\$74\$33\$00\$ff\$51\$03\$07\$a1\$20\$00\$ff\$58\$04\$04\$02\$18\
+-\$08\$00\$90\$58\$76\$2f\$80\$58\$00\$0d\$90\$59\$6e\$35\$80\$59\
+-\$00\$07\$90\$5a\$67\$27\$80\$5a\$00\$15\$90\$5b\$79\$3b\$80\$5b\
+-\$00\$01\$90\$5c\$6e\$26\$80\$5c\$00\$16\$90\$5d\$64\$2c\$80\$5d\
+-\$00\$10\$90\$5e\$6e\$1c\$80\$5e\$00\$20\$90\$5f\$7d\$3c\$60\$7d\
+-\$03\$80\$5f\$00\$2d\$60\$00\$0c\$90\$61\$62\$28\$80\$61\$00\$14\
+-\$90\$62\$70\$3c\$63\$6c\$00\$80\$62\$00\$23\$63\$00\$19\$90\$64\
+-\$79\$2c\$80\$64\$00\$10\$90\$65\$68\$2d\$80\$65\$00\$0f\$90\$66\
+-\$6e\$27\$80\$66\$00\$15\$90\$67\$73\$3c\$68\$70\$05\$80\$67\$00\
+-\$1e\$68\$00\$19\$90\$69\$6e\$2b\$80\$69\$00\$11\$90\$6a\$6c\$1e\
+-\$80\$6a\$00\$1e\$90\$6b\$70\$2d\$80\$6b\$00\$0f\$90\$6c\$6c\$2c\
+-\$80\$6c\$00\$10\$90\$6d\$67\$1e\$80\$6d\$00\$1e\$90\$6e\$73\$39\
+-\$80\$6e\$00\$00\$ff\$2f\$00";;
+ 
+-var start;;
+-var tests=0;;
+-var lastclic;;
+-var tstart;;
+ 
+-var lasttime0;;
+-var lastcount0;;
+-var count0;;
+-var lasttime1;;
+-var lastcount1;;
+-var count1;;
+ 
+ 
+ 
+-var coltests={0 0 0xffff00 0xff 0xff8000 0xffff 0xff00ff};;
+ 
+-var fifoind;;
+-var fifotest;;
+ 
+-var recbutton;;
+ 
+-var sample441;;
+-var sample221;;
+-var sample881;;
+ 
+-var tab_osc={
+-	0 0 0 0 0 0 1 1 2 3 3 4 5 6 7 8 
+-	9 10 12 13 15 16 18 19 21 23 25 27 29 31 33 35 
+-	37 39 42 44 46 49 51 54 56 59 62 64 67 70 73 76 
+-	79 81 84 87 90 93 96 99 103 106 109 112 115 118 121 124
+-};;
+ 
+ 
+-fun osc x=
+-	let (x>>6)&3 -> q in
+-	let x&255 -> x in
+-	if q==0 then tab_osc.x
+-	else if q==1 then 255-tab_osc.(127-x)
+-	else if q==2 then 255-tab_osc.(x-128)
+-	else tab_osc.(255-x);;
+ 
+-fun mksample len half=
+-	let strnew len*2 -> s in
+-	(
+-		let half*2-> per in
+-		for i=0;i<len*2;i+per*2 do
+-		(
+-			for j=0;j<half*2 do
+-			(
+-				strset s i+j+j+1 (osc j*256/per)-0x80;
+-				strset s i+j+j 0
+-			)
+-		);
+-		s
+-	);;
+ 
+-fun _wavtestcb i=
+-	if fifotest==nil then
+-	(
+-		let (1+((time_ms-tstart)>>13))&3 -> t in
+-		 set fifotest=
+-			(if t==1 then sample221 else if t==3 then sample881 else sample441)::nil;// feed fifo
+-		 set fifoind=0
+-	);
+-	set fifoind=fifoind+playFeed hd fifotest fifoind nil;
+-	if fifoind>=strlen hd fifotest then set fifotest=tl fifotest;
+-	0;;
+-
+-const TESTDELAY=7000;;
+-
+ fun loop=
+ 	if !master then
+ 	(
+-		if !wavrunning then
+-		(
+-			wifiRun;
+-			boot_leds;
+-			boot_loop
+-		)
++		wifiRun;
++		boot_leds;
++		boot_loop
+ 	)
+ 	else if start!=nil then
+ 	(
+-		if time_ms-start>TESTDELAY then setleds 0xffffff;
+ 		if !button2 then
+ 		(
+-//		Secho "release ";Iecholn time_ms; Iecholn start;
+-			if (time_ms-start)>TESTDELAY then
+-			(
+-				set tests=1;
+-				set lastclic=0;
+-				set start=nil;
+-				set tstart=time_ms
+-			)
+-			else
+-			(
+-				setleds 0xff;
+-				set start=nil
+-			)
++			setleds 0xff;
++			set start=nil
+ 		)
+ 	)
+-	else if !tests then
+-	(
+-		wifiRun
+-	)
+-	else 
+-	(
+-		if tests+1<tablen coltests then
+-		let button2->b in if b!=lastclic then
+-		(
+-			set lastclic=Iecho b;
+-			if b then
+-			(
+-				set tests=min (tablen coltests)-1 tests+1;
+-				setleds coltests.tests;
+-				motorset 0 0;
+-				motorset 1 0;
+-				playStop;
+-				set fifotest=nil;
+-				set recbutton=0;
+-				set tstart=time_ms;
+-				set lasttime0=nil;
+-				0
+-			)
+-		);
+-		let time_ms-tstart-2048 -> d in
+-		if d>=0 then
+-		if tests==2 then
+-		(
+-			motorset 0 if d&8192 then 1 else -1;
+-			motorset 1 if d&8192 then -1 else 1;
+-			Secho "\n";Iecho time_ms;
+-			Secho "---0:";Iecholn motorget 0;
+-			Secho "--------1:";Iecholn motorget 1
+-
+-		)
+-		else if tests==3 then
+-		(
+-			if lasttime0==nil then
+-			(
+-				setleds 0;
+-				motorset 0 1;
+-				motorset 1 1;
+-				set lasttime0=time_ms;
+-				set lastcount0=motorget 0;
+-				set count0=nil;
+-				set lasttime1=time_ms;
+-				set lastcount1=motorget 1;
+-				set count1=nil
+-			);
+-			let motorget 0 -> i in
+-			if i!=lastcount0 then
+-			(
+-				set lastcount0=i;
+-				let time_ms-lasttime0 -> d in
+-				if d<10000 && d>600 then
+-				(
+-					Secho "\n-------------refpos0 ";Iecholn i-count0;
+-					led 1 if count0==nil then 0xff00ff else if (i-count0)==17 then 0xff00 else 0xff0000;
+-					set count0=i
+-				);
+-				Secho "\n";Iecho time_ms;
+-				Secho "--0:";
+-				Iecho i;
+-				if count0!=nil && i-count0>8 then led 1 0;
+-				set lasttime0=time_ms
+-			);
+-			let motorget 1 -> i in
+-			if i!=lastcount1 then
+-			(
+-				set lastcount1=i;
+-				let time_ms-lasttime1 -> d in
+-				if d<10000 && d>600 then
+-				(
+-					Secho "\n-------------refpos1 ";Iecholn i-count1;
+-					led 3 if count1==nil then 0xff00ff else if (i-count1)==17 then 0xff00 else 0xff0000;
+-					set count1=i
+-				);
+-				Secho "\n";Iecho time_ms;
+-				Secho "-----1:";
+-				Iecho i;
+-				if count1!=nil && i-count1>8 then led 3 0;
+-				set lasttime1=time_ms
+-			);
+-			0			
+-		)
+-		else if tests==4 then
+-		(
+-			let rfidGet -> s in
+-			(
+-				setleds if s==nil then 0 else if !strcmp s "Error" then 0xff0000 else 0xff00;
+-				if s!=nil then Secholn strcat "RFID : " s
+-			);
+-			0
+-		)
+-		else if tests==5 then
+-		(
+-			if fifotest==nil then
+-			(
+-				set fifotest=(mkwav 8000 1 16)::nil;
+-				set fifoind=0;
+-				set sample441=mksample 1000 10;
+-				set sample221=mksample 1000 20;
+-				set sample881=mksample 1000 5;
+-				playStart 1024 #_wavtestcb
+-			);
+-			sndVol button3;
+-			0
+-		)
+-		else if tests==6 then
+-		(
+-			let button2-> b in 
+-			if b!=recbutton then
+-			(
+-				set recbutton=b;
+-				if b then
+-				(
+-					setleds 0xffff00;
+-					wavstop;
+-					recstart
+-				)
+-				else
+-				(
+-					recstop;
+-					sndVol 0x40;
+-					let recriff -> wavfile in wavstartlocal wavfile;
+-					setleds 0xff00ff
+-				)
+-			)
+-		)
+-	);
++	else wifiRun;
+ 	0;;
+ 
+ 
