@@ -2,6 +2,15 @@
 //! the rabbit talks to. It hands out an address (DHCP), answers every
 //! name with its own address (DNS) and serves HTTP on port 80, so a
 //! rabbit can fetch its bytecode the way it does from a real server.
+//!
+//! Two doors to this machine's own network, for tests against real
+//! servers: [`Lan::relay`] pipes the connections made to a port of the
+//! host to a TCP address here (a server behind the emulated network:
+//! clapier, a TLS server), and frames of the local experimental
+//! EtherType ([`LOCAL_ETHERTYPE`]) are handed over as they come
+//! ([`Lan::local`]) and sent back ([`Lan::send_local`]), for a test
+//! bytecode that carries a byte stream over raw frames without a TCP
+//! stack of its own.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -18,6 +27,13 @@ pub const NETMASK: [u8; 4] = [255, 255, 255, 0];
 pub const LEASE_IP: [u8; 4] = [192, 168, 1, 100];
 
 const HTTP_SOCKETS: usize = 4;
+
+/// IEEE 802's "local experimental EtherType 1": frames of this type
+/// from a station go to [`Lan::local`], not to the host's network stack.
+pub const LOCAL_ETHERTYPE: u16 = 0x88B5;
+
+/// Connections a relay holds at once.
+const RELAY_SOCKETS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -166,6 +182,28 @@ pub struct Lan {
     journal: Option<Journal>,
     /// Being brought up to the state of another: the answers it gave.
     replaying: Option<Replay>,
+    /// Payloads of the frames of [`LOCAL_ETHERTYPE`] stations sent, in
+    /// order, and who sent the last.
+    pub local: VecDeque<Vec<u8>>,
+    local_peer: Option<[u8; 6]>,
+    relays: Vec<Relay>,
+}
+
+/// A port of the host whose connections go on to a TCP address on this
+/// machine, byte for byte both ways.
+struct Relay {
+    port: u16,
+    to: std::net::SocketAddr,
+    pipes: Vec<Pipe>,
+}
+
+struct Pipe {
+    handle: SocketHandle,
+    up: Option<std::net::TcpStream>,
+    to_up: Vec<u8>,
+    from_up: Vec<u8>,
+    /// The far side closed, or failed.
+    up_closed: bool,
 }
 
 /// What a host was given since it was made, in order, and what it
@@ -298,7 +336,44 @@ impl Lan {
             hosts: BTreeMap::new(),
             journal: Some(Journal::default()),
             replaying: None,
+            local: VecDeque::new(),
+            local_peer: None,
+            relays: Vec::new(),
         }
+    }
+
+    /// Connections to `port` of the host go on to `to`, a TCP address on
+    /// this machine. A host that relays keeps no journal: what comes
+    /// from outside cannot be given again to a copy.
+    pub fn relay(&mut self, port: u16, to: std::net::SocketAddr) {
+        self.keep_no_journal();
+        let pipes = (0..RELAY_SOCKETS)
+            .map(|_| {
+                let buffer = || tcp::SocketBuffer::new(vec![0; 64 * 1024]);
+                Pipe {
+                    handle: self.sockets.add(tcp::Socket::new(buffer(), buffer())),
+                    up: None,
+                    to_up: Vec::new(),
+                    from_up: Vec::new(),
+                    up_closed: false,
+                }
+            })
+            .collect();
+        self.relays.push(Relay { port, to, pipes });
+    }
+
+    /// A frame of [`LOCAL_ETHERTYPE`] carrying `payload`, to the station
+    /// that sent the last one. False while none has.
+    pub fn send_local(&mut self, payload: &[u8]) -> bool {
+        let Some(peer) = self.local_peer else {
+            return false;
+        };
+        let mut frame = peer.to_vec();
+        frame.extend_from_slice(&GATEWAY_MAC);
+        frame.extend_from_slice(&LOCAL_ETHERTYPE.to_be_bytes());
+        frame.extend_from_slice(payload);
+        self.wire.tx.push_back(frame);
+        true
     }
 
     /// Keep no journal of what the host is given: for a host that runs
@@ -335,6 +410,11 @@ impl Lan {
     /// An Ethernet frame arriving from a station.
     pub fn input(&mut self, frame: Vec<u8>) {
         self.note(|| Call::Input(frame.clone()));
+        if frame.len() >= 14 && frame[12..14] == LOCAL_ETHERTYPE.to_be_bytes() {
+            self.local_peer = Some(frame[6..12].try_into().unwrap());
+            self.local.push_back(frame[14..].to_vec());
+            return;
+        }
         self.note_datagram(&frame);
         if let Some(reply) = self.dhcp(&frame) {
             self.wire.tx.push_back(reply);
@@ -449,7 +529,84 @@ impl Lan {
         self.iface.poll(now, &mut self.wire, &mut self.sockets);
         self.serve_dns();
         self.serve_http(now_ms);
+        self.serve_relays();
         self.iface.poll(now, &mut self.wire, &mut self.sockets);
+    }
+
+    fn serve_relays(&mut self) {
+        use std::io::{ErrorKind, Read, Write};
+        for relay in &mut self.relays {
+            for p in &mut relay.pipes {
+                let socket = self.sockets.get_mut::<tcp::Socket>(p.handle);
+                if !socket.is_open() {
+                    *p = Pipe {
+                        handle: p.handle,
+                        up: None,
+                        to_up: Vec::new(),
+                        from_up: Vec::new(),
+                        up_closed: false,
+                    };
+                    socket.listen(relay.port).unwrap();
+                    continue;
+                }
+                if socket.state() == tcp::State::Established && p.up.is_none() && !p.up_closed {
+                    match std::net::TcpStream::connect(relay.to) {
+                        Ok(up) => {
+                            up.set_nonblocking(true).unwrap();
+                            up.set_nodelay(true).unwrap();
+                            p.up = Some(up);
+                        }
+                        Err(_) => p.up_closed = true,
+                    }
+                }
+                while socket.can_recv() {
+                    let _ = socket.recv(|d| {
+                        p.to_up.extend_from_slice(d);
+                        (d.len(), ())
+                    });
+                }
+                if let Some(up) = &mut p.up {
+                    if !p.to_up.is_empty() {
+                        match up.write(&p.to_up) {
+                            Ok(n) => {
+                                p.to_up.drain(..n);
+                            }
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                            Err(_) => p.up_closed = true,
+                        }
+                    }
+                    let mut b = [0u8; 4096];
+                    loop {
+                        match up.read(&mut b) {
+                            Ok(0) => {
+                                p.up_closed = true;
+                                break;
+                            }
+                            Ok(n) => p.from_up.extend_from_slice(&b[..n]),
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                p.up_closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    // The station closed its side: so does the far one.
+                    if matches!(socket.state(), tcp::State::CloseWait | tcp::State::LastAck)
+                        && p.to_up.is_empty()
+                    {
+                        let _ = up.shutdown(std::net::Shutdown::Write);
+                    }
+                }
+                if !p.from_up.is_empty() && socket.can_send() {
+                    let n = socket.send_slice(&p.from_up).unwrap_or(0);
+                    p.from_up.drain(..n);
+                }
+                if p.up_closed && p.from_up.is_empty() {
+                    socket.close();
+                    p.up = None;
+                }
+            }
+        }
     }
 
     fn serve_dns(&mut self) {
