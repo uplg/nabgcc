@@ -120,8 +120,9 @@ takes the bytes received on TCP, as many as it can now.
   application bytes of a record wait to be read with `tlsRecv`. The
   bytecode keeps what was not taken and offers it again on a later
   turn.
-- A complete record is processed at once: deciphered, its handshake
-  messages handled.
+- A complete record is taken, then deciphered in steps between the
+  main loop's turns (see "What blocks"). Its data then waits for
+  `tlsRecv`; its handshake messages are handled.
 - Once the connection has failed, it answers the state (negative)
   without taking anything.
 
@@ -184,29 +185,39 @@ tells the two apart by `close_notify` alone.
 
 ### What blocks, and for how long
 
-No native does public-key work. `tlsStart` and `tlsPut` leave it
-pending, and the firmware does it in steps between the main loop's
-turns, which feed the sound and the watchdog. A step is 8 units of a
-P-256 scalar multiplication, about 40 ms on the rabbit (32 MHz,
-emulated).
+No native does public-key work or deciphers a record. `tlsStart` and
+`tlsPut` leave that work pending, and the firmware does it in steps
+between the main loop's turns, which feed the sound and the watchdog.
 
-A handshake holds:
+| Work | A step | One |
+|---|---|---|
+| P-256 scalar multiplication | 8 units, about 40 ms | about 0.33 s |
+| the signature's inversion | the same 8 units, 32 bits of its exponent | |
+| deciphering a record | 512 bytes, about 25 ms | AES is about 50 ms a kilobyte here (byte by byte, as CCMP's) |
 
-- 3 scalar multiplications: our key share, the shared secret, and the
-  signature check's two multiplications counted as 1.5 each;
-- the signature's inversion modulo n, 3 steps.
+Times are on the emulated rabbit at 32 MHz.
+
+A handshake holds four multiplications: our key share, the shared
+secret, and the signature check's two. Measured by `bench`:
+
+| Step | Time |
+|---|---|
+| key share | 0.33 s |
+| shared secret | 0.35 s |
+| signature check | 0.91 s |
 
 From `tlsStart` to the open state it takes about 1.9 s on the emulated
-rabbit, rustls or OpenSSL across, the network's own delay apart
-(`tools/emu/tests/tls.rs`). A sound plays on throughout, the codec
-holding at least 21 ms of it.
+rabbit, rustls or OpenSSL across, the network's own delay apart. Then:
 
-`tlsPut` deciphers the records it completes in the call: about 0.8 ms a
-kilobyte for AES-GCM, measured on the emulated rabbit at 32 MHz.
+- a sound plays on throughout, the codec never under 41 ms of it;
+- a 128 KB stream in full 16 KB records comes at about 16 KB/s with no
+  gap in the sound (`tools/emu/tests/tls.rs`). That is four times what
+  a 32 kb/s MP3 needs.
 
 ### The protocol the server must speak
 
-- **Version:** TLS 1.3 only (RFC 8446).
+- **Version:** TLS 1.3 only (RFC 8446). `docs/lapin-tls-audit.md` says
+  exactly what is checked, and every deviation.
 - **Cipher suites offered, in this order:**
   `TLS_AES_128_GCM_SHA256` (0x1301), `TLS_AES_128_CCM_SHA256` (0x1304),
   `TLS_AES_128_CCM_8_SHA256` (0x1305). The two CCM suites follow the IoT
@@ -338,8 +349,8 @@ It is taken if all of these hold:
 
 It answers the new generation, or -1 and changes nothing.
 
-It blocks the VM about 0.75 s (a signature check; the watchdog is fed
-meanwhile). It is for rare use.
+It blocks the VM about 0.9 s (a signature check; the watchdog is fed
+meanwhile, the sound is not). It is for rare use.
 
 ## Signed programs and images
 
