@@ -12,6 +12,7 @@ pub use lapin_p256 as p256;
 pub mod aes;
 pub mod ccmp;
 pub mod crc;
+pub mod gcm;
 mod hash;
 pub mod lz;
 pub mod md5;
@@ -19,7 +20,24 @@ pub mod rng;
 pub mod sae;
 pub mod sha1;
 pub mod sha256;
+pub mod tls;
 pub mod wifi;
+
+/// Whether two byte strings are the same: as long as each other and
+/// equal in every byte, all of them looked at, the time depending on
+/// the lengths only (the secret is never in the length here: a tag or
+/// a digest compared with its expected value).
+#[inline(never)]
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut d = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        d |= x ^ y;
+    }
+    core::hint::black_box(d) == 0
+}
 
 /// Bytes from hex digits, white space ignored: the test vectors as
 /// their documents print them.
@@ -30,6 +48,12 @@ fn hex(s: &str) -> std::vec::Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
         .collect()
+}
+
+/// Hex digits from bytes.
+#[cfg(test)]
+fn tests_hex(b: &[u8]) -> std::string::String {
+    b.iter().map(|x| std::format!("{x:02x}")).collect()
 }
 
 /// The same, as an array of their number.

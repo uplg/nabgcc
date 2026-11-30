@@ -10,3 +10,7 @@ lapin-p256 = { path = "../p256" }
 
 [dev-dependencies]
 nabemu = { path = "../../tools/emu" }
+# A real TLS server stack to talk to, on the host only: never in the
+# firmware.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.14.10"
