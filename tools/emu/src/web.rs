@@ -176,6 +176,7 @@ fn security_name(ap: &AccessPoint) -> &'static str {
         (Security::Psk { .. }, Wpa3::Off) => "WPA2",
         (Security::Psk { .. }, Wpa3::Transition) => "WPA2/WPA3",
         (Security::Psk { .. }, Wpa3::Only) => "WPA3",
+        (Security::Psk { .. }, Wpa3::Compat) => "WPA2, WPA3 by override",
     }
 }
 

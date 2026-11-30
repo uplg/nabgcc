@@ -81,6 +81,13 @@ pub enum Wpa3 {
     Transition,
     /// WPA3 alone: protection required, pre-shared key refused.
     Only,
+    /// "WPA3 compatibility" (RSN overriding, WPA3 specification): the
+    /// RSN element offers the pre-shared key alone, as to a station of
+    /// 2006, and WPA3 is in the Wi-Fi Alliance's override elements,
+    /// for the stations that read them and say so (the RSN selection
+    /// element, the cookie at the end of their nonce). What a Freebox
+    /// announces.
+    Compat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +248,12 @@ struct Station {
     akm: u8,
     /// Management frames are protected on this link.
     pmf: bool,
+    /// The RSN selection element of the association request (which of
+    /// the access point's elements the station joins by), and whether
+    /// its nonce ended on the cookie of a station that reads the
+    /// override elements.
+    selection: Option<u8>,
+    cookie: bool,
     /// The password exchange in progress chose hash-to-element.
     sae_h2e: bool,
     /// The station's last commit: the same one again is a
@@ -312,6 +325,15 @@ pub struct AccessPoint {
     /// Messages 4 to lose, as if they never arrived: the access point
     /// sends message 3 again, in clear (it holds no key yet).
     pub lose_message_4: u32,
+    /// In "WPA3 compatibility", refuse the association of a station
+    /// that goes by the override element (status 43), as an access
+    /// point might whose reading of the specification is not ours.
+    pub refuse_overriding: bool,
+    /// In "WPA3 compatibility", leave the override elements out of
+    /// message 3, as an access point would that does not carry them
+    /// there (or as someone who took them off the beacons could not
+    /// put them back): a station that reads them must not go on.
+    pub forget_overrides: bool,
     /// When set, beacons and probe responses carry these elements in
     /// place of the security elements of `security`: an offer to be
     /// scanned, not joined.
@@ -364,16 +386,33 @@ const KEY_INFO_ENCRYPTED: u16 = 0x1000;
 const EAPOL_RETRIES: u32 = 3;
 const EAPOL_RETRY_MS: u64 = 1000;
 
-/// Body of the first information element with this id.
-pub fn element(mut ies: &[u8], id: u8) -> Option<&[u8]> {
-    while let [eid, len, rest @ ..] = ies {
+/// The information elements of a list, each its id and its body, up
+/// to the first that does not fit.
+fn elements(mut ies: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let [eid, len, rest @ ..] = ies else {
+            return None;
+        };
         let body = rest.get(..*len as usize)?;
-        if *eid == id {
-            return Some(body);
-        }
         ies = &rest[*len as usize..];
-    }
-    None
+        Some((*eid, body))
+    })
+}
+
+/// Body of the first information element with this id.
+pub fn element(ies: &[u8], id: u8) -> Option<&[u8]> {
+    elements(ies)
+        .find(|(eid, _)| *eid == id)
+        .map(|(_, body)| body)
+}
+
+/// The RSN selection element (Wi-Fi Alliance, type 0x2C) in a list of
+/// elements: which of the access point's elements a station joins by.
+fn rsn_selection(ies: &[u8]) -> Option<u8> {
+    elements(ies).find_map(|element| match element {
+        (221, [0x50, 0x6F, 0x9A, 0x2C, variant]) => Some(*variant),
+        _ => None,
+    })
 }
 
 /// The whole WPA (vendor) or RSN element in a list, header included.
@@ -494,6 +533,8 @@ impl AccessPoint {
             channel,
             security,
             beacon_interval: 100,
+            refuse_overriding: false,
+            forget_overrides: false,
             announced: None,
             hidden: false,
             rssi: DEFAULT_RSSI,
@@ -563,14 +604,14 @@ impl AccessPoint {
         let (g, p) = (suite(group), suite(pairwise));
         if wpa2 {
             let akms: &[u8] = match self.wpa3 {
-                Wpa3::Off => &[2],
+                Wpa3::Off | Wpa3::Compat => &[2],
                 Wpa3::Transition => &[2, 8],
                 Wpa3::Only => &[8],
             };
             // Management frame protection: capable in transition mode,
             // required when only WPA3 is offered.
             let capabilities: u16 = match self.wpa3 {
-                Wpa3::Off => 0,
+                Wpa3::Off | Wpa3::Compat => 0,
                 Wpa3::Transition => 0x0080,
                 Wpa3::Only => 0x00C0,
             };
@@ -592,10 +633,31 @@ impl AccessPoint {
         }
     }
 
+    /// The override elements of "WPA3 compatibility": the RSN override
+    /// element (SAE, management frames protected), and the RSN extension
+    /// override element when hash-to-element is understood.
+    fn override_elements(&self) -> Vec<u8> {
+        let Some((true, pairwise, group)) = self.psk_params() else {
+            return Vec::new();
+        };
+        if self.wpa3 != Wpa3::Compat {
+            return Vec::new();
+        }
+        let (g, p) = (suite(group), suite(pairwise));
+        let mut e = vec![221, 24, 0x50, 0x6F, 0x9A, 0x29, 1, 0];
+        e.extend_from_slice(&[0x00, 0x0F, 0xAC, g, 1, 0, 0x00, 0x0F, 0xAC, p]);
+        e.extend_from_slice(&[1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0x00]);
+        if self.offer_h2e {
+            e.extend_from_slice(&[221, 5, 0x50, 0x6F, 0x9A, 0x2B, 0x20]);
+        }
+        e
+    }
+
     /// The RSN extension element: says hash-to-element is understood.
+    /// In "WPA3 compatibility" the override element says it instead.
     fn own_extension(&self) -> Vec<u8> {
         if !self.offer_h2e
-            || self.wpa3 == Wpa3::Off
+            || matches!(self.wpa3, Wpa3::Off | Wpa3::Compat)
             || self.psk_params().is_none_or(|(wpa2, ..)| !wpa2)
         {
             Vec::new()
@@ -646,6 +708,7 @@ impl AccessPoint {
             None => {
                 f.extend_from_slice(&self.own_element());
                 f.extend_from_slice(&self.own_extension());
+                f.extend_from_slice(&self.override_elements());
             }
         }
         f
@@ -1282,6 +1345,8 @@ impl AccessPoint {
             sae_key: None,
             akm: 2,
             pmf: false,
+            selection: None,
+            cookie: false,
             sae_h2e: false,
             sae_peer: Vec::new(),
             rx_mgmt_pn: 0,
@@ -1409,8 +1474,16 @@ impl AccessPoint {
                     _ => cache_miss = true,
                 }
             }
+            // "WPA3 compatibility": WPA3 only for a station that says it
+            // goes by the override element, and that one for WPA3 only.
+            let by_override = rsn_selection(ies) == Some(1);
             if cache_miss {
                 53
+            } else if self.wpa3 == Wpa3::Compat
+                && wpa2
+                && (asks_sae != by_override || (by_override && self.refuse_overriding))
+            {
+                43
             } else {
                 match self.judge_element(wanted, wpa2, pairwise, group, did_sae) {
                     Ok(found) => {
@@ -1456,6 +1529,7 @@ impl AccessPoint {
         let sae_key = s.sae_key;
         *s = Self::new_station();
         s.element = element;
+        s.selection = rsn_selection(ies);
         s.sae_key = sae_key;
         (s.akm, s.pmf) = chosen;
         s.phase = if psk.is_some() {
@@ -1945,6 +2019,10 @@ impl AccessPoint {
             info |= KEY_INFO_SECURE | KEY_INFO_ENCRYPTED;
             let mut plain = self.own_element();
             plain.extend_from_slice(&self.own_extension());
+            // The override elements, to a station that reads them.
+            if self.stations[&sta].cookie && !self.forget_overrides {
+                plain.extend_from_slice(&self.override_elements());
+            }
             plain.extend_from_slice(&self.group_key_data(group, true));
             if self.stations[&sta].pmf {
                 // The integrity group key, for protected broadcasts.
@@ -2110,7 +2188,19 @@ impl AccessPoint {
                     // Reason 17: element in the handshake differs.
                     return self.deauth(radio, sta, 17);
                 }
+                // The selection of the association request again, and
+                // only from a station whose nonce carries the cookie
+                // (hostapd, `wpa_auth.c`).
+                let cookie = eapol[43..49] == [0x50, 0x6F, 0x9A, 0x00, 0x00, 0x29];
+                let selection = rsn_selection(data);
+                if self.wpa3 == Wpa3::Compat
+                    && (selection != station.selection || (selection.is_some() && !cookie))
+                {
+                    self.reject(sta, "RSN selection differs from the association request");
+                    return self.deauth(radio, sta, 17);
+                }
                 let s = self.stations.get_mut(&sta).unwrap();
+                s.cookie = cookie;
                 s.ptk = ptk;
                 s.phase = Phase::Msg4;
                 self.send_message_3(radio, sta, wpa2, pairwise, group);

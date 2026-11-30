@@ -194,6 +194,33 @@ enum Security {
     },
 }
 
+/// The link as the firmware's identity card tells it (`Station::card`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkCard {
+    /// Associated, its keys in place.
+    pub up: bool,
+    /// What the last join chose: "open", "wep", "wpa", "wpa2", "wpa3".
+    pub security: &'static str,
+    /// Whether the settings handed a password over (WPA3 needs it).
+    pub password: bool,
+    /// The key management suites the network's RSN element offered, a
+    /// bit each (2 the pre-shared key, 8 SAE); None when nothing was
+    /// known of the network when it was joined, or it has no RSN element.
+    pub offered: Option<u16>,
+    /// The key managements of the network's RSN override element, if it
+    /// sent one: WPA3 kept for the stations that read that element.
+    pub overridden: Option<u16>,
+    /// The RSN selection this join told the access point: 0 its RSN
+    /// element, 1 its RSN override element; None without overriding.
+    pub selection: Option<u8>,
+    /// Joins by the override elements that never got their keys.
+    pub override_failed: u8,
+    /// WPA3 links that came up and never held, since the start.
+    pub unproven: u8,
+    /// A WPA3 link has held since the start.
+    pub proven: bool,
+}
+
 /// A network as the scan reports it to the bytecode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanResult {
@@ -230,7 +257,33 @@ struct Offer {
     wpa_akm: u16,
     /// An RSN element was there, whether this firmware could read it.
     rsn_seen: bool,
+    /// RSN overriding (WPA3 specification, "WPA3 compatibility"): an
+    /// access point that keeps old stations announces the pre-shared
+    /// key alone in its RSN element, and WPA3 in vendor elements of the
+    /// Wi-Fi Alliance (50-6F-9A) only the stations that know them
+    /// read. What they say, in the `OVER_` bits; kept small, an offer
+    /// is copied on the stack at every announcement of a scan.
+    over: u8,
+    /// The key managements of the RSN override element (type 0x29), a
+    /// bit each as `rsn`'s.
+    over_akm: u16,
+    /// The start of the SHA-256 of the override elements, the first of
+    /// each kind, in the order of their types: message 3 has to bring
+    /// the same.
+    over_digest: [u8; 16],
 }
+
+/// An RSN override element was there, of either kind (0x29, or 0x2A for
+/// the suites this firmware has none of): the access point expects a
+/// station that reads them to say which it chose.
+const OVER_SEEN: u8 = 1;
+/// The RSN override element offers SAE with CCMP: WPA3 as this firmware
+/// does it.
+const OVER_SAE: u8 = 2;
+/// An RSN extension override element (type 0x2B) was there, and says
+/// hash to element is understood.
+const OVER_RSNX: u8 = 4;
+const OVER_H2E: u8 = 8;
 
 impl Offer {
     const NONE: Offer = Offer {
@@ -242,6 +295,9 @@ impl Offer {
         wpa_digest: [0; 32],
         wpa_akm: 0,
         rsn_seen: false,
+        over: 0,
+        over_akm: 0,
+        over_digest: [0; 16],
     };
 
     /// The offer in a list of elements: a beacon's, a probe response's,
@@ -252,6 +308,7 @@ impl Offer {
             ..Offer::default()
         };
         let (mut rsne, mut rsnxe, mut wpa) = (None, None, None);
+        let mut overriding = false;
         for (id, e) in elements(ies) {
             match id {
                 48 if rsne.is_none() => {
@@ -262,6 +319,7 @@ impl Offer {
                     o.wpa = suites(&e[4..], [0x00, 0x50, 0xF2]).map(|(g, p, _, _)| (g, p));
                     wpa = Some(e);
                 }
+                221 if override_kind(e).is_some() => overriding = true,
                 244 if rsnxe.is_none() && !e.is_empty() => {
                     o.h2e = e[0] & 0x20 != 0;
                     rsnxe = Some(e);
@@ -288,6 +346,30 @@ impl Offer {
         }
         o.digest = h.finish();
         o.rsn_seen = rsne.is_some();
+        if rsne.is_some() && overriding {
+            let mut h = sha256::Sha256::new();
+            for kind in RSN_OVERRIDE..=RSNX_OVERRIDE {
+                let first =
+                    elements(ies).find(|(id, e)| *id == 221 && override_kind(e) == Some(kind));
+                let Some((_, e)) = first else { continue };
+                h.update(&[e.len() as u8]);
+                h.update(e);
+                match (kind, suites(&e[4..], [0x00, 0x0F, 0xAC])) {
+                    (RSN_OVERRIDE, Some((group, pairwise, akm, _))) => {
+                        o.over |= OVER_SEEN;
+                        o.over_akm = akm;
+                        if group == 4 && pairwise & 1 << 4 != 0 && akm & 1 << 8 != 0 {
+                            o.over |= OVER_SAE;
+                        }
+                    }
+                    (RSNX_OVERRIDE, _) => {
+                        o.over |= OVER_RSNX | if e[4] & 0x20 != 0 { OVER_H2E } else { 0 };
+                    }
+                    _ => o.over |= OVER_SEEN,
+                }
+            }
+            o.over_digest.copy_from_slice(&h.finish()[..16]);
+        }
         if let Some(w) = wpa {
             let mut h = sha256::Sha256::new();
             h.update(&[221, w.len() as u8]);
@@ -450,6 +532,31 @@ enum SaeOutcome {
 /// dot11RSNASAESync).
 const SAE_SYNC: u8 = 5;
 
+/// The Wi-Fi Alliance's vendor elements of RSN overriding, by their
+/// type after its OUI: the RSN override element, the second one (for
+/// the suites of Wi-Fi 7), the RSN extension override element, and the
+/// RSN selection element a station answers with.
+const WFA: [u8; 3] = [0x50, 0x6F, 0x9A];
+
+/// The kind of an override element, if this vendor element is one.
+fn override_kind(e: &[u8]) -> Option<u8> {
+    (e.len() > 4 && e[..3] == WFA && (RSN_OVERRIDE..=RSNX_OVERRIDE).contains(&e[3])).then(|| e[3])
+}
+
+const RSN_OVERRIDE: u8 = 0x29;
+const RSNX_OVERRIDE: u8 = 0x2B;
+const RSN_SELECTION: u8 = 0x2C;
+
+/// The end of a nonce that tells the access point this station reads
+/// the override elements (wpa_supplicant's `rsn_set_snonce_cookie`):
+/// message 3 then brings them, to be checked against the beacon's.
+const SNONCE_COOKIE: [u8; 6] = [0x50, 0x6F, 0x9A, 0x00, 0x00, 0x29];
+
+/// Joins by the override elements in a row that never came up, before
+/// the network is joined by its RSN element alone until the next
+/// start (see `Station::override_failed`).
+const OVERRIDE_TRIES: u8 = 3;
+
 /// WPA3 links in a row that never held (see `Station::sae_proven`)
 /// before a network that offers WPA2 as well is joined with it.
 const SAE_TRIES: u8 = 3;
@@ -561,6 +668,23 @@ pub struct Station {
     /// worked, nothing falls back.
     sae_proven: bool,
     sae_unproven: u8,
+    /// RSN overriding in this join: the variant the RSN selection
+    /// element names (0 the RSN element, 1 the RSN override element),
+    /// None on a network without override elements or once they are
+    /// given up. With it the nonce ends on the cookie and message 3's
+    /// override elements are checked.
+    overriding: Option<u8>,
+    /// Joins by the override elements that never got their keys, in a
+    /// row. No real access point had been joined that way when this
+    /// was written, and a rabbit has no screen to say so: after
+    /// `OVERRIDE_TRIES` of them the network is joined as a station that
+    /// knows nothing of them would, by its RSN element, until the next
+    /// start. Unlike `sae_unproven` this counts attempts ended before
+    /// their keys, which anyone's frame can do: the price is that three
+    /// forged refusals at a start bring a rabbit down to what the
+    /// network offers every old station anyway.
+    override_failed: u8,
+    override_held: bool,
     sae_up: Option<u32>,
     sa_query: SaQuery,
     /// Ticks of the running link since the access point was last heard
@@ -794,6 +918,9 @@ impl Station {
             pmksa_proven: false,
             sae_proven: false,
             sae_unproven: 0,
+            overriding: None,
+            override_failed: 0,
+            override_held: false,
             sae_up: None,
             sa_query: SaQuery {
                 ids: [[0; 2]; 5],
@@ -826,6 +953,30 @@ impl Station {
     /// Whether the link runs WPA3 (the firmware encrypts).
     pub fn is_wpa3(&self) -> bool {
         matches!(self.security, Security::Sae { .. })
+    }
+
+    /// What the link runs on, for the firmware's identity card
+    /// (`fw/src/host.rs`): a rabbit has no console anyone reads.
+    pub fn card(&self) -> LinkCard {
+        // What was known of the network when it was joined.
+        let bss = self.bss_known.then_some(self.bss);
+        LinkCard {
+            up: self.state == State::Run,
+            security: match self.security {
+                Security::Open => "open",
+                Security::Wep { .. } => "wep",
+                Security::Psk { wpa2: false, .. } => "wpa",
+                Security::Psk { wpa2: true, .. } => "wpa2",
+                Security::Sae { .. } => "wpa3",
+            },
+            password: self.password_len > 0,
+            offered: bss.and_then(|b| b.rsn).map(|(_, _, akm, _)| akm),
+            overridden: bss.filter(|b| b.over & OVER_SEEN != 0).map(|b| b.over_akm),
+            selection: self.overriding,
+            override_failed: self.override_failed,
+            unproven: self.sae_unproven,
+            proven: self.sae_proven,
+        }
     }
 
     /// Whether WPA3 has failed often enough, with no link of it ever
@@ -917,7 +1068,23 @@ impl Station {
     /// a hash-to-element exchange the RSN extension element follows,
     /// which says so (802.11-2020 12.4.2): without it, the access point
     /// cannot tell a downgrade to hunting and pecking.
-    fn own_element(&self, out: &mut [u8; 48]) -> usize {
+    fn own_element(&self, out: &mut [u8; 56]) -> usize {
+        let n = self.own_security(out);
+        // On a network with override elements, which of its elements
+        // this join goes by (RSN selection element).
+        match self.overriding {
+            Some(variant) if n > 0 && !self.is_wpa1() => {
+                out[n..n + 2].copy_from_slice(&[0xDD, 5]);
+                out[n + 2..n + 5].copy_from_slice(&WFA);
+                out[n + 5..n + 7].copy_from_slice(&[RSN_SELECTION, variant]);
+                n + 7
+            }
+            _ => n,
+        }
+    }
+
+    /// The WPA or RSN element, and the RSN extension element after it.
+    fn own_security(&self, out: &mut [u8; 56]) -> usize {
         const WPA: [u8; 24] = [
             0xDD, 22, 0x00, 0x50, 0xF2, 0x01, 0x01, 0x00, 0x00, 0x50, 0xF2, 0, 1, 0, 0x00, 0x50,
             0xF2, 0, 1, 0, 0x00, 0x50, 0xF2, 2,
@@ -978,7 +1145,7 @@ impl Station {
         let at = put(&mut self.tx, at, &[0x01, 0x00, 0x64, 0x00]);
         let at = put_element(&mut self.tx, at, 0, &self.ssid[..self.ssid_len]);
         let at = put(&mut self.tx, at, &RATES);
-        let mut e = [0u8; 48];
+        let mut e = [0u8; 56];
         let n = self.own_element(&mut e);
         let at = put(&mut self.tx, at, &e[..n]);
         if !self.send_management(link, at, false) {
@@ -1228,6 +1395,13 @@ impl Station {
                 link.note(b"wifi: WPA3 never held, WPA2 where offered\n");
             }
         }
+        // The last join by the override elements never got its keys.
+        if self.overriding.take().is_some() && !core::mem::take(&mut self.override_held) {
+            self.override_failed = self.override_failed.saturating_add(1);
+            if self.override_failed == OVERRIDE_TRIES {
+                link.note(b"wifi: RSN override never joined, the RSN element alone\n");
+            }
+        }
         // The cached key of the last attempt never led to a checked
         // message 3: the access point does not hold it (any more).
         if self.cached && !self.pmksa_proven {
@@ -1309,15 +1483,32 @@ impl Station {
                 self.password[..n].copy_from_slice(&password[..n]);
                 self.password_len = n;
                 let rsn = offer.and_then(|o| o.rsn);
-                let sae_offered = rsn.is_some_and(|(_, _, akm, _)| akm & 1 << 8 != 0);
+                // The override elements, unless they were given up: SAE
+                // with CCMP there is WPA3 as this firmware does it.
+                let overrides = offer
+                    .filter(|o| o.over & OVER_SEEN != 0 && self.override_failed < OVERRIDE_TRIES);
+                let by_rsn = rsn.is_some_and(|(_, _, akm, _)| akm & 1 << 8 != 0);
+                let by_override = overrides.is_some_and(|o| o.over & OVER_SAE != 0);
                 let psk_offered = rsn.is_none_or(|(_, _, akm, _)| akm & 1 << 2 != 0);
-                if encryption & 0xF0 == CRYPT_WPA2
-                    && sae_offered
+                let sae = encryption & 0xF0 == CRYPT_WPA2
+                    && (by_rsn || by_override)
                     && (!password.is_empty() || !psk_offered)
-                    && !(psk_offered && self.sae_given_up())
-                {
+                    && !(psk_offered && self.sae_given_up());
+                if encryption & 0xF0 == CRYPT_WPA2 {
+                    // Which element this join goes by, said in the RSN
+                    // selection element.
+                    self.overriding = overrides.map(|_| (sae && !by_rsn) as u8);
+                }
+                if sae {
+                    let by_override = self.overriding == Some(1);
                     Security::Sae {
-                        h2e: offer.is_some_and(|o| o.h2e),
+                        h2e: offer.is_some_and(|o| {
+                            if by_override && o.over & OVER_RSNX != 0 {
+                                o.over & OVER_H2E != 0
+                            } else {
+                                o.h2e
+                            }
+                        }),
                     }
                 } else if encryption & 0xF0 == CRYPT_WPA2 {
                     let group = if encryption & 0x08 != 0 {
@@ -2434,6 +2625,9 @@ impl Station {
         if self.renew_snonce {
             let mut snonce = [0u8; 32];
             link.random(&mut snonce);
+            if self.overriding.is_some() {
+                snonce[26..].copy_from_slice(&SNONCE_COOKIE);
+            }
             self.snonce = snonce;
             self.renew_snonce = false;
         }
@@ -2451,7 +2645,7 @@ impl Station {
         } else {
             self.ptk = ptk;
         }
-        let mut e = [0u8; 48];
+        let mut e = [0u8; 56];
         let n = self.own_element(&mut e);
         let counter = self.msg1_replay;
         self.send_key(link, 0x0008 | 0x0100, &counter, &snonce, &e[..n], !rekey);
@@ -2599,7 +2793,10 @@ impl Station {
             } else {
                 self.bss.digest
             };
-            return offer.digest == announced;
+            // With the cookie in the nonce the access point brings
+            // its override elements too: those it announced.
+            let overrides = self.overriding.is_none() || offer.over_digest == self.bss.over_digest;
+            return offer.digest == announced && overrides;
         }
         let akm = offer.rsn.map_or(0, |(_, _, akm, _)| akm);
         let sae_offered = akm & 1 << 8 != 0;
@@ -2641,6 +2838,7 @@ impl Station {
             return;
         }
         self.state = State::Run;
+        self.override_held = true;
         self.install_group_keys(link, plain, Self::key_rsc(f));
         self.keys = KeyState::Run;
         if self.is_wpa3() && self.sae_up.is_none() {
@@ -3646,6 +3844,26 @@ mod tests {
 
     /// What `suites` reads in an RSN element's body of CCMP for both
     /// keys, then `akm`: its key management suites and capabilities.
+    /// An access point in "WPA3 compatibility": the pre-shared key alone
+    /// in its RSN element, SAE in its RSN override element. The offer
+    /// the station joins by is the RSN element's; the override's is
+    /// kept for the identity card to tell.
+    #[test]
+    fn an_rsn_override_element_is_read() {
+        let suites = [1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0];
+        let mut ies = std::vec![48, 20];
+        ies.extend_from_slice(&suites);
+        ies.extend_from_slice(&[0x00, 0x0F, 0xAC, 2, 0, 0]);
+        ies.extend_from_slice(&[221, 24, 0x50, 0x6F, 0x9A, 0x29]);
+        ies.extend_from_slice(&suites);
+        ies.extend_from_slice(&[0x00, 0x0F, 0xAC, 8, 0xC0, 0]);
+        let offer = Offer::from_elements(AP, &ies);
+        assert_eq!(offer.rsn.map(|(_, _, akm, _)| akm), Some(1 << 2));
+        assert_eq!(offer.over_akm, 1 << 8);
+        assert_eq!(offer.over, OVER_SEEN | OVER_SAE);
+        assert_eq!(Offer::from_elements(AP, &ies[..22]).over, 0);
+    }
+
     fn rsn_suites(akm: &[u8]) -> Option<(u8, u8, u16, u16)> {
         let mut rsn = std::vec![1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4];
         rsn.extend_from_slice(akm);

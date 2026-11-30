@@ -51,6 +51,59 @@ const RX_FAILURES: u32 = 16;
 /// How long one pump goes on taking frames from the stick.
 const PUMP_MS: u32 = 20;
 
+/// The build's name, eight characters: the boot bytecode carries the
+/// same as its `BUILD` (`lapin/boot.sh` stamps it), so the server's
+/// `b=` and this firmware's card agree.
+pub const BUILD: &[u8; 8] = b"lapin0.1";
+
+/// Where the identity card is read in the settings sector, and its
+/// length. The C firmware has plain flash there (erased, or whatever a
+/// settings write left): a bytecode that reads "LAPN" runs on lapin.
+pub const CARD_AT: usize = 0xF00;
+pub const CARD_LEN: usize = 96;
+
+/// The Wi-Fi key as it was typed on the setup page, which keeps it next
+/// to the key derived from it (CONF_WIFIKEY0).
+fn typed_key() -> &'static [u8] {
+    cstr(&flash::settings()[92..156])
+}
+
+/// A line of text built in place, cut at the buffer's end.
+struct Line {
+    text: [u8; CARD_LEN],
+    len: usize,
+}
+
+impl Line {
+    fn put(&mut self, bytes: &[u8]) {
+        let n = bytes.len().min(CARD_LEN - self.len);
+        self.text[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+    }
+
+    fn hex(&mut self, value: u16) {
+        for shift in [12, 8, 4, 0] {
+            self.put(&[b"0123456789abcdef"[(value >> shift & 15) as usize]]);
+        }
+    }
+
+    /// Key management suites, a bit each, or "----" for none known.
+    fn suites(&mut self, name: &[u8], suites: Option<u16>) {
+        self.put(name);
+        match suites {
+            Some(suites) => self.hex(suites),
+            None => self.put(b"----"),
+        }
+    }
+
+    fn number(&mut self, value: usize) {
+        if value >= 10 {
+            self.number(value / 10);
+        }
+        self.put(&[b'0' + (value % 10) as u8]);
+    }
+}
+
 pub const SCAN_NONE: ScanResult = ScanResult {
     ssid: [0; 33],
     mac: [0; 6],
@@ -62,6 +115,48 @@ pub const SCAN_NONE: ScanResult = ScanResult {
 };
 
 impl Board {
+    /// The firmware's identity card, a line of text a bytecode reads at
+    /// `CARD_AT` in the settings: which build this is and what the
+    /// Wi-Fi link runs on, since nobody reads a rabbit's console.
+    /// "LAPN lapin0.1 up=1 link=wpa3 pw=1 key=26 akm=0004 over=0100
+    /// sel=1 ofail=0 strikes=0 held=1": the link up, the security of
+    /// the last join, a password handed to it, the length of the key
+    /// the settings hold, the key management suites the network's RSN
+    /// element offered (a bit each, "----" when nothing was known of
+    /// it), those of its RSN override element if it sent one, which of
+    /// the two the join went by ("-" on a network without override
+    /// elements), the joins by them that never got their keys, the WPA3
+    /// links that never held, and whether one has.
+    fn card(&self) -> [u8; CARD_LEN] {
+        let link = self.station.card();
+        let key = typed_key().len();
+        let mut line = Line {
+            text: [0; CARD_LEN],
+            len: 0,
+        };
+        line.put(b"LAPN ");
+        line.put(BUILD);
+        line.put(if link.up { b" up=1" } else { b" up=0" });
+        line.put(b" link=");
+        line.put(link.security.as_bytes());
+        line.put(if link.password { b" pw=1" } else { b" pw=0" });
+        line.put(b" key=");
+        line.number(key);
+        line.suites(b" akm=", link.offered);
+        line.suites(b" over=", link.overridden);
+        line.put(b" sel=");
+        match link.selection {
+            Some(variant) => line.number(variant as usize),
+            None => line.put(b"-"),
+        }
+        line.put(b" ofail=");
+        line.number(link.override_failed as usize);
+        line.put(b" strikes=");
+        line.number(link.unproven as usize);
+        line.put(if link.proven { b" held=1" } else { b" held=0" });
+        line.text
+    }
+
     pub fn new(
         stick_slot: &'static mut core::mem::MaybeUninit<Stick>,
         station: &'static mut Station,
@@ -281,6 +376,14 @@ impl Host for Board {
         let at = offset as usize;
         let n = data.len().min(s.len().saturating_sub(at));
         data[..n].copy_from_slice(&s[at..at + n]);
+        // The identity card, read over the end of the sector, where no
+        // setting lives (see `card`).
+        let card = self.card();
+        for (i, byte) in data[..n].iter_mut().enumerate() {
+            if let Some(c) = (at + i).checked_sub(CARD_AT).and_then(|j| card.get(j)) {
+                *byte = *c;
+            }
+        }
     }
 
     fn settings_write(&mut self, offset: u32, data: &[u8]) {
@@ -409,9 +512,9 @@ impl Host for Board {
         // The passphrase, for WPA3: the setup page keeps it next to the
         // derived key (CONF_WIFIKEY0), and the bytecode hands over the
         // derived key only.
-        let settings = flash::settings();
-        let typed = cstr(&settings[92..156]);
-        let password = if settings[91] == wifi::CRYPT_WPA2 && (8..=63).contains(&typed.len()) {
+        let typed = typed_key();
+        let wpa2 = flash::settings()[91] == wifi::CRYPT_WPA2;
+        let password = if wpa2 && (8..=63).contains(&typed.len()) {
             typed
         } else {
             &[][..]

@@ -51,7 +51,7 @@
       "owner": "lapin"
     },
     {
-      "family_id": "b3d2b270a643d54d",
+      "family_id": "e5db918c551390cd",
       "reason": "The firmware's RSN element against the one a WPA3 test forges by hand; no shared whole line.",
       "owner": "lapin"
     },
@@ -378,6 +378,11 @@
     {
       "family_id": "0ce56e0cd2459888",
       "reason": "The three shifts of a xorshift in the station tests' world and in the fuzzer's: no shared whole line, and the core's tests do not depend on the fuzz crate.",
+      "owner": "lapin"
+    },
+    {
+      "family_id": "27cb512e99cd5d2c",
+      "reason": "Two station tests that each bring a keyed link to the same point before the frames of their own; three shared lines, and a helper for them would hide what each test sets up.",
       "owner": "lapin"
     }
   ]
