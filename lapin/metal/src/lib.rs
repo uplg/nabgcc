@@ -14,7 +14,6 @@
 //! asks of the board goes through [`Host`].
 
 #![no_std]
-#![feature(optimize_attribute)]
 
 #[cfg(target_endian = "big")]
 compile_error!(
@@ -272,7 +271,7 @@ pub trait Host {
     /// them; `from_boot` when the running bytecode is the firmware's
     /// own (none started by `bytecode` since power-on). A string answer
     /// is its length here, its bytes then through [`Host::lapin_take`].
-    fn lapin(&mut self, _op: i32, _args: &[Arg<'_>], _from_boot: bool) -> Answer {
+    fn lapin(&mut self, _op: i32, _args: &[Arg<'_>; 2], _from_boot: bool) -> Answer {
         Answer::Nil
     }
     /// The bytes of the [`Answer::Bytes`] just given, into `out` (as
@@ -289,29 +288,13 @@ pub trait Host {
     fn program_changed(&mut self) {}
 }
 
-/// An argument of one of lapin's natives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Arg<'a> {
-    Int(i32),
-    /// A string, nil as `None`; with an index and a length after it in
-    /// the native's arguments, the part they name (clipped to it).
-    Str(Option<&'a [u8]>),
-}
-
-impl Arg<'_> {
-    pub fn int(&self) -> i32 {
-        match self {
-            Arg::Int(i) => *i,
-            Arg::Str(_) => 0,
-        }
-    }
-
-    pub fn bytes(&self) -> Option<&[u8]> {
-        match self {
-            Arg::Str(s) => *s,
-            Arg::Int(_) => None,
-        }
-    }
+/// An argument of one of lapin's natives: an integer, or a string (nil
+/// as `None`; with an index and a length after it in the native's
+/// arguments, the part they name, clipped to it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Arg<'a> {
+    pub int: i32,
+    pub bytes: Option<&'a [u8]>,
 }
 
 /// What one of lapin's natives answers.

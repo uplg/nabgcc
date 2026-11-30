@@ -3,16 +3,16 @@
 
 use crate::{Answer, Arg, Auth, Host, Motor, NIL, SYS_CBTCP, Vm, int, op, pnt, val};
 
-/// Multiplicative inverses modulo 256 of the odd bytes, for `crypt`.
-const INV8: [u8; 128] = [
-    1, 171, 205, 183, 57, 163, 197, 239, 241, 27, 61, 167, 41, 19, 53, 223, 225, 139, 173, 151, 25,
-    131, 165, 207, 209, 251, 29, 135, 9, 243, 21, 191, 193, 107, 141, 119, 249, 99, 133, 175, 177,
-    219, 253, 103, 233, 211, 245, 159, 161, 75, 109, 87, 217, 67, 101, 143, 145, 187, 221, 71, 201,
-    179, 213, 127, 129, 43, 77, 55, 185, 35, 69, 111, 113, 155, 189, 39, 169, 147, 181, 95, 97, 11,
-    45, 23, 153, 3, 37, 79, 81, 123, 157, 7, 137, 115, 149, 63, 65, 235, 13, 247, 121, 227, 5, 47,
-    49, 91, 125, 231, 105, 83, 117, 31, 33, 203, 237, 215, 89, 195, 229, 15, 17, 59, 93, 199, 73,
-    51, 85, 255,
-];
+/// The inverse modulo 256 of an odd byte, for `crypt`: Newton's
+/// iteration, each step doubling the bits that are right (an odd `b` is
+/// its own inverse to three bits). The C has a table of 128.
+fn inv8(b: u8) -> u8 {
+    let mut x = b;
+    for _ in 0..2 {
+        x = x.wrapping_mul(2u8.wrapping_sub(b.wrapping_mul(x)));
+    }
+    x
+}
 
 /// The size of the settings sector.
 const SETTINGS: i32 = 4096;
@@ -677,8 +677,8 @@ impl<H: Host> Vm<'_, H> {
     pub(crate) fn lapin_native(&mut self, code: i32) {
         // A string, an integer, or a part of a string (a string, an
         // index and a length: three values on the stack).
-        const SHAPES: [&[u8]; 13] = [
-            b"SS", b"S", b"SS", b"S", b"IP", b"I", b"IP", b"I", b"I", b"I", b"IS", b"SS", b"SS",
+        const SHAPES: [&[u8]; 12] = [
+            b"SS", b"S", b"SS", b"S", b"IP", b"I", b"IP", b"I", b"I", b"I", b"SS", b"SS",
         ];
         let Some(shape) = SHAPES.get((code - op::HMACSHA256) as usize) else {
             return;
@@ -711,11 +711,15 @@ impl<H: Host> Vm<'_, H> {
         let from_boot = self.loaded == 0;
         let heap = crate::bytes(&self.mem.heap);
         let args: [Arg<'_>; 2] = core::array::from_fn(|i| match parts[i] {
-            (b'I', v, _) => Arg::Int(v),
-            (_, at, _) if at < 0 => Arg::Str(None),
-            (_, at, len) => Arg::Str(Some(clip(heap, at, len))),
+            (b'I', v, _) => Arg { int: v, bytes: None },
+            (0, ..) => Arg::default(),
+            (_, at, _) if at < 0 => Arg::default(),
+            (_, at, len) => Arg {
+                int: 0,
+                bytes: Some(clip(heap, at, len)),
+            },
         });
-        let answer = self.host.lapin(code, &args[..shape.len()], from_boot);
+        let answer = self.host.lapin(code, &args, from_boot);
         let r = match answer {
             Answer::Nil => NIL,
             Answer::Int(i) => int(i),
@@ -813,7 +817,7 @@ fn crypt_bytes<const DECODE: bool>(
             (d, d)
         } else {
             (
-                alpha.wrapping_add(v.wrapping_mul(INV8[(key >> 1) as usize])),
+                alpha.wrapping_add(v.wrapping_mul(inv8(key | 1))),
                 v,
             )
         };
@@ -869,4 +873,26 @@ pub(crate) fn clip(heap: &[u8], at: i32, len: i32) -> &[u8] {
     let start = start.min(heap.len());
     let end = start.saturating_add(len).min(heap.len());
     &heap[start..end]
+}
+
+#[cfg(test)]
+mod inverses {
+/// Multiplicative inverses modulo 256 of the odd bytes, for `crypt`.
+    const INV8: [u8; 128] = [
+    1, 171, 205, 183, 57, 163, 197, 239, 241, 27, 61, 167, 41, 19, 53, 223, 225, 139, 173, 151, 25,
+    131, 165, 207, 209, 251, 29, 135, 9, 243, 21, 191, 193, 107, 141, 119, 249, 99, 133, 175, 177,
+    219, 253, 103, 233, 211, 245, 159, 161, 75, 109, 87, 217, 67, 101, 143, 145, 187, 221, 71, 201,
+    179, 213, 127, 129, 43, 77, 55, 185, 35, 69, 111, 113, 155, 189, 39, 169, 147, 181, 95, 97, 11,
+    45, 23, 153, 3, 37, 79, 81, 123, 157, 7, 137, 115, 149, 63, 65, 235, 13, 247, 121, 227, 5, 47,
+    49, 91, 125, 231, 105, 83, 117, 31, 33, 203, 237, 215, 89, 195, 229, 15, 17, 59, 93, 199, 73,
+    51, 85, 255,
+];
+
+
+    #[test]
+    fn newton_gives_the_c_table() {
+        for (i, &v) in INV8.iter().enumerate() {
+            assert_eq!(super::inv8(2 * i as u8 + 1), v);
+        }
+    }
 }

@@ -16,7 +16,7 @@
 //! setup page (reached with the button) writes it again.
 
 use crate::sha256::sha256;
-use lapin_p256::{Fe, Point, Verify};
+use lapin_p256::{Point, Verify};
 
 /// Where the block is in the settings sector, and its length; 256 bytes
 /// are reserved, up to garenne's key at 0xE00.
@@ -107,34 +107,13 @@ pub fn parse_pin(text: &[u8]) -> Option<[u8; 32]> {
     unhex(text)
 }
 
-/// A public key as the setup page takes it, in hex: compressed (33
-/// bytes, 02 or 03 then x) or not (65 bytes, 04, x, y); x then y, once
-/// checked to be a point of the curve.
+/// A public key as the setup page takes it: 130 hex digits, SEC 1's
+/// uncompressed form (04, x, y); x then y, once checked to be a point
+/// of the curve.
 pub fn parse_key(text: &[u8]) -> Option<[u8; 64]> {
-    let mut xy = [0u8; 64];
-    if let Some(k) = unhex::<65>(text) {
-        if k[0] != 4 {
-            return None;
-        }
-        xy.copy_from_slice(&k[1..]);
-    } else {
-        let k = unhex::<33>(text)?;
-        if k[0] != 2 && k[0] != 3 {
-            return None;
-        }
-        let x = lapin_p256::from_bytes(k[1..].try_into().unwrap());
-        if !lapin_p256::less(&x, &lapin_p256::P) {
-            return None;
-        }
-        let x = Fe::new(&x);
-        let mut y = lapin_p256::curve_rhs(&x).sqrt()?;
-        if y.is_odd() != (k[0] == 3) {
-            y = y.neg();
-        }
-        xy[..32].copy_from_slice(&x.to_bytes());
-        xy[32..].copy_from_slice(&y.to_bytes());
-    }
-    Point::from_bytes(&xy).map(|_| xy)
+    let k = unhex::<65>(text)?;
+    let xy: [u8; 64] = k[1..].try_into().unwrap();
+    (k[0] == 4 && Point::from_bytes(&xy).is_some()).then_some(xy)
 }
 
 /// Whether `signature` (r then s) over `digest` is `key`'s, the
@@ -221,34 +200,21 @@ mod tests {
     }
 
     #[test]
-    fn keys_in_both_forms() {
-        // The generator, both ways.
+    fn keys_and_pins_as_typed() {
         let g = Point::generator().to_bytes().unwrap();
         let full = std::format!("04{}", crate::tests_hex(&g));
         assert_eq!(parse_key(full.as_bytes()), Some(g));
-        let odd = g[63] & 1 == 1;
-        let short = std::format!("{}{}", if odd { "03" } else { "02" }, crate::tests_hex(&g[..32]));
-        assert_eq!(parse_key(short.as_bytes()), Some(g));
-        assert_eq!(parse_key(short.to_uppercase().as_bytes()), Some(g));
-        // The other y.
-        let other = std::format!("{}{}", if odd { "02" } else { "03" }, crate::tests_hex(&g[..32]));
-        assert_ne!(parse_key(other.as_bytes()), Some(g));
-        // Off the curve, a bad prefix, a wrong length, not hex.
+        assert_eq!(parse_key(full.to_uppercase().as_bytes()), Some(g));
+        // Off the curve, a bad prefix, compressed, a wrong length, not hex.
         let mut off = g;
         off[63] ^= 1;
         assert_eq!(parse_key(std::format!("04{}", crate::tests_hex(&off)).as_bytes()), None);
         assert_eq!(parse_key(std::format!("05{}", crate::tests_hex(&g)).as_bytes()), None);
+        assert_eq!(parse_key(std::format!("02{}", crate::tests_hex(&g[..32])).as_bytes()), None);
         assert_eq!(parse_key(&full.as_bytes()[..128]), None);
         assert_eq!(parse_pin(&[b'g'; 64]), None);
         assert_eq!(parse_pin(&[b'a'; 64]), Some([0xAA; 32]));
-        // An x with no point.
-        let x = (0u32..)
-            .find(|x| lapin_p256::curve_rhs(&Fe::from_u32(*x)).sqrt().is_none())
-            .unwrap();
-        let mut none = [0u8; 33];
-        none[0] = 2;
-        none[29..].copy_from_slice(&x.to_be_bytes());
-        assert_eq!(parse_key(crate::tests_hex(&none).as_bytes()), None);
+        assert_eq!(parse_pin(&[b'a'; 63]), None);
         let _ = hex("00");
     }
 }

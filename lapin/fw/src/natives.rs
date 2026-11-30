@@ -5,7 +5,7 @@
 //! fields.
 
 use lapin_core::sha256::{hmac, sha256};
-use lapin_core::tls::{self, Tls};
+use lapin_core::tls::Tls;
 use lapin_core::trust::{self, Keys, Stored};
 use lapin_core::wifi::Mode;
 use lapin_metal::op::*;
@@ -54,10 +54,9 @@ fn fed() {
 
 impl Board {
     #[inline(never)]
-    pub(super) fn native(&mut self, op: i32, args: &[Arg<'_>], from_boot: bool) -> Answer {
-        let int = |i: usize| args.get(i).map_or(0, Arg::int);
-        let bytes = |i: usize| args.get(i).and_then(Arg::bytes);
-        let slot = usize::try_from(int(0)).ok().filter(|&s| s < SLOTS);
+    pub(super) fn native(&mut self, op: i32, args: &[Arg<'_>; 2], from_boot: bool) -> Answer {
+        let bytes = |i: usize| args[i].bytes;
+        let slot = usize::try_from(args[0].int).ok().filter(|&s| s < SLOTS);
         match op {
             HMACSHA256 | SHA256 => {
                 let digest = match (bytes(0), bytes(1)) {
@@ -137,19 +136,6 @@ impl Board {
                 t.close();
                 Answer::Int(0)
             }
-            TLSPIN => {
-                // Told over a connection the current key opened: the
-                // key the server will use next.
-                let (Some(pin), Stored::Keys(mut keys)) = (data, stored()) else {
-                    return Answer::Int(-1);
-                };
-                if state != tls::OPEN || t.pin_used() != Some(0) || pin.len() != 32 {
-                    return Answer::Int(-1);
-                }
-                keys.pins[1].copy_from_slice(pin);
-                store(&keys);
-                Answer::Int(0)
-            }
             _ => Answer::Nil,
         }
     }
@@ -203,8 +189,10 @@ impl Board {
         }
         let (pin, key) = (pin.unwrap_or(&[]), key.unwrap_or(&[]));
         if pin.is_empty() && key.is_empty() {
-            flash::write_settings_at(trust::AT, &[0xFF; trust::RESERVED]);
-            flash::write_settings_at(GARENNE_KEY, &[0xFF; GARENNE_KEY_LEN]);
+            // Erased, as the flash leaves it: no "LKY1", no garenne key.
+            let blank = [0xFFu8; trust::LEN];
+            flash::write_settings_at(trust::AT, &blank);
+            flash::write_settings_at(GARENNE_KEY, &blank[..GARENNE_KEY_LEN]);
             uart::write(b"lapin: keys forgotten\n");
             return 0;
         }
@@ -274,6 +262,7 @@ impl Board {
         }
     }
 
+    #[inline(never)]
     pub(super) fn tls_forget(&mut self) {
         for t in self.tls.iter_mut() {
             t.clear();

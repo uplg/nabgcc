@@ -702,7 +702,7 @@ impl Host for Board {
         }
     }
 
-    fn lapin(&mut self, op: i32, args: &[Arg<'_>], from_boot: bool) -> Answer {
+    fn lapin(&mut self, op: i32, args: &[Arg<'_>; 2], from_boot: bool) -> Answer {
         self.native(op, args, from_boot)
     }
 
