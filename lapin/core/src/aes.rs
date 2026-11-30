@@ -21,19 +21,27 @@ const SBOX: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
-/// The inverse S-box at `b`: where the S-box holds `b`, every entry
-/// read and the one kept by a mask, the time the same whatever the
-/// byte. For the key unwrap only (a few blocks a handshake), where a
-/// table of its own cost 256 bytes of the flash.
-fn inv_sbox(b: u8) -> u8 {
-    let mut found = 0u8;
-    for (i, &s) in SBOX.iter().enumerate() {
-        let d = s ^ b;
-        // All ones when d is zero.
-        let m = ((d as u32).wrapping_sub(1) >> 8) as u8;
-        found |= i as u8 & m;
+/// The inverse S-box, made from the S-box where it is needed (256
+/// stores, a few thousand cycles): a table of its own cost 256 bytes of
+/// the flash, and reading the S-box through for every byte made a
+/// group key's unwrap take most of a second. The ARM7 has no cache: a
+/// lookup takes the same time whatever the byte.
+pub struct InvSbox([u8; 256]);
+
+impl InvSbox {
+    pub fn new() -> InvSbox {
+        let mut t = [0u8; 256];
+        for (i, &s) in SBOX.iter().enumerate() {
+            t[s as usize] = i as u8;
+        }
+        InvSbox(t)
     }
-    found
+}
+
+impl Default for InvSbox {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Times x in GF(2^8), the reduction applied by a mask: Thumb has no
@@ -92,9 +100,9 @@ impl Aes {
     /// Decryption, for the key unwrap only: a few blocks per handshake,
     /// so it is built from the forward steps. Mixing the columns four
     /// times, or shifting the rows four times, gives the block back:
-    /// three times is the inverse. The S-box is undone by a masked scan
-    /// of it (`inv_sbox`), in the same time whatever the byte.
-    pub fn decrypt(&self, block: &mut Block) {
+    /// three times is the inverse. The S-box is undone by `inv`, made
+    /// once for all the blocks of an unwrap.
+    pub fn decrypt(&self, inv: &InvSbox, block: &mut Block) {
         let s = block;
         for r in (1..11).rev() {
             add(s, &self.rounds[r]);
@@ -107,7 +115,7 @@ impl Aes {
                 shift_rows(s);
             }
             for b in s.iter_mut() {
-                *b = inv_sbox(*b);
+                *b = inv.0[*b as usize];
             }
         }
         add(s, &self.rounds[0]);
@@ -246,6 +254,7 @@ pub fn unwrap(kek: &[u8; 16], wrapped: &[u8], out: &mut [u8]) -> bool {
     }
     let n = n - 1;
     let aes = Aes::new(kek);
+    let inv = InvSbox::new();
     let mut a = [0u8; 8];
     a.copy_from_slice(&wrapped[..8]);
     out.copy_from_slice(&wrapped[8..]);
@@ -257,7 +266,7 @@ pub fn unwrap(kek: &[u8; 16], wrapped: &[u8], out: &mut [u8]) -> bool {
                 b[k] = x.0 ^ x.1;
             }
             b[8..].copy_from_slice(&out[(i - 1) * 8..i * 8]);
-            aes.decrypt(&mut b);
+            aes.decrypt(&inv, &mut b);
             a.copy_from_slice(&b[..8]);
             out[(i - 1) * 8..i * 8].copy_from_slice(&b[8..]);
         }
@@ -277,7 +286,7 @@ mod tests {
         let mut b: Block = hex_array("00112233445566778899aabbccddeeff");
         aes.encrypt(&mut b);
         assert_eq!(b[..], hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
-        aes.decrypt(&mut b);
+        aes.decrypt(&InvSbox::new(), &mut b);
         assert_eq!(b[..], hex("00112233445566778899aabbccddeeff"));
     }
 
