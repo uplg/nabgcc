@@ -2,12 +2,12 @@ name: emulator
 
 on:
   push:
-    paths: &paths ["tools/emu/**", "lapin/**", "artifacts/*.sim", "scripts/ci-local.sh", "scripts/lapin-suites.sh", "scripts/garenne.sh", ".github/**"]
+    paths: &paths ["tools/emu/**", "lapin/**", "artifacts/*.sim", "scripts/ci-local.sh", "scripts/garenne.sh", ".github/**"]
   pull_request:
     paths: *paths
 
-# Four jobs at once, each with its build cache; scripts/ci-local.sh runs
-# the same steps, one after the other.
+# The jobs each have their build cache; scripts/ci-local.sh runs the
+# same steps, one after the other.
 jobs:
   lapin:
     name: lapin's crates and image
@@ -74,8 +74,9 @@ jobs:
       - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo clippy --release --lib --target wasm32-unknown-unknown -- -D warnings
 
-  r3:
-    name: every test, on r3
+  tests:
+    name: every test, on lapin
+    needs: lapin
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -91,6 +92,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: lapin-images
+          path: lapin/target
       - name: Fetch the ARM7TDMI instruction test ROMs
         run: |
           mkdir -p tests/roms
@@ -102,42 +107,12 @@ jobs:
           SUMS
       - name: Fetch garenne
         run: echo "NABEMU_GARENNE=$(../../scripts/garenne.sh)" >> "$GITHUB_ENV"
-      - name: Every test that follows the firmware under test, on r3
-        run: |
-          filter=$(../../scripts/lapin-suites.sh r3)
-          cargo nextest run --release --no-fail-fast -E "$filter"
+      # lapin is the firmware under test. The C firmware it replaced is
+      # in the tests that set one against the other (versus, first_flash,
+      # update_page); NABEMU_FIRMWARE=r3 runs the whole suite on it.
+      - name: Every test, on lapin
+        run: cargo nextest run --release --no-fail-fast
       - run: cargo test --release --doc
-
-  on-lapin:
-    name: the acceptance tests, on lapin
-    needs: lapin
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: tools/emu
-    env:
-      NABEMU_REQUIRE_IMAGES: 1
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: tools/emu
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-      - uses: actions/download-artifact@v8
-        with:
-          name: lapin-images
-          path: lapin/target
-      - name: Fetch garenne
-        run: echo "NABEMU_GARENNE=$(../../scripts/garenne.sh)" >> "$GITHUB_ENV"
-      - name: The same acceptance tests, on the Rust firmware
-        env:
-          NABEMU_FIRMWARE: lapin
-        run: |
-          args=$(../../scripts/lapin-suites.sh lapin)
-          read -ra suites <<<"$args"
-          cargo nextest run --release --no-fail-fast "${suites[@]}"
 
   browser:
     name: the browser build

@@ -173,9 +173,9 @@ That made three things possible:
 
 You can try it yourself, and even drive a rabbit by hand in a browser:
 
-    cd tools/emu && cargo test --release                          # the old firmware
     cd lapin && ./build.sh                                        # build lapin (nightly Rust)
-    cd tools/emu && NABEMU_FIRMWARE=lapin cargo test --release    # the same tests, on lapin
+    cd tools/emu && cargo test --release                          # every test, on lapin
+    cd tools/emu && NABEMU_FIRMWARE=r3 cargo test --release       # the same tests, on the old firmware
     cd tools/emu && web/build.sh && cd web && bun run dev         # a rabbit in your browser
 
 [tools/emu/README.md](tools/emu/README.md) says what is modelled and how

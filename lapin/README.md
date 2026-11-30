@@ -41,7 +41,7 @@ is how one knows, from where the rabbit sits, that lapin runs and
 whether its link is WPA3.
 
 It passes the emulator's acceptance tests, the ones written for the C
-firmware (`NABEMU_FIRMWARE=lapin`, see `tools/emu/README.md`): boot,
+firmware (see `tools/emu/README.md`): boot,
 setup mode and its page, joining every kind of network, the boot over
 the network, the link through rekeys and restarts, the tag reader, the
 factory test, a firmware update over the air, and garenne itself, for

@@ -1,7 +1,8 @@
-//! For the acceptance tests in `tests/`: which firmware they run. The
-//! released C one (r3) unless `NABEMU_FIRMWARE=lapin` names the Rust
-//! one, built in `../../lapin` (`lapin/build.sh`). Also what the unit
-//! tests of the modules share.
+//! For the acceptance tests in `tests/`: which firmware they run.
+//! lapin, the Rust one, built in `../../lapin` (`lapin/build.sh`),
+//! unless `NABEMU_FIRMWARE=r3` names the C firmware it replaced: the
+//! tests were written against that one first, and still pass on it.
+//! Also what the unit tests of the modules share.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Firmware {
@@ -11,8 +12,8 @@ pub enum Firmware {
 
 pub fn firmware() -> Firmware {
     match std::env::var("NABEMU_FIRMWARE").as_deref() {
-        Ok("lapin") => Firmware::Lapin,
-        Ok("r3") | Err(_) => Firmware::R3,
+        Ok("lapin") | Err(_) => Firmware::Lapin,
+        Ok("r3") => Firmware::R3,
         Ok(other) => panic!("NABEMU_FIRMWARE: no firmware called {other}"),
     }
 }

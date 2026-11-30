@@ -2,7 +2,7 @@
 //! drivers and the sound, and the harsher-than-real hardware the
 //! rescue core must survive. Each test runs on the firmware under test
 //! (`nabemu::testing`); those marked "Known defect" check r3's bug on
-//! r3 and lapin's fix on lapin (HANDOFF.md lists the differences).
+//! r3 and lapin's fix on lapin (docs/lapin-inside.md lists the differences).
 
 mod common;
 

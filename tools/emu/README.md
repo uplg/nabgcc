@@ -125,12 +125,16 @@ real chip reports in that case has not been checked.
 | `tests/snapshot.rs` | a machine gone on from a snapshot does what the original does: console, frames, flash, requests; a copy shares nothing |
 | `tests/lapin.rs` | what only the Rust firmware in `../../lapin` has, when it is built: its banner, the radios it refuses, WPA3 on the ARM7 timed against the watchdog, the wait after a power cut, the interpreter's speed against the C one's |
 
-The tests that run a firmware run the released C image in `artifacts/`
-(r3), or the Rust one with `NABEMU_FIRMWARE=lapin` (build it first with
-`lapin/build.sh`); CI runs them on both:
+The tests that run a firmware run lapin, the Rust one (build it first
+with `lapin/build.sh`), and CI runs them all on it. They were written
+against the C firmware first, and still pass on its last release, the
+image in `artifacts/` (r3):
 
-    NABEMU_FIRMWARE=lapin cargo test --release --test boot --test board --test join \
-        --test link --test network --test setup --test rfid --test factory --test flash --test garenne
+    NABEMU_FIRMWARE=r3 cargo test --release
+
+The C firmware also stays in the tests that set the two against each
+other, whatever the firmware under test: `versus.rs`, `first_flash.rs`,
+`update_page.rs`.
 
 A machine's state can be kept (`Machine::snapshot`) and gone on from
 as many times as wanted, each copy on its own (`src/snapshot.rs` says

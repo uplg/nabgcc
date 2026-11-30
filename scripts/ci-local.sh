@@ -38,17 +38,12 @@ cargo clippy --release --all-targets --target aarch64-unknown-linux-gnu -- -D wa
 export NABEMU_REQUIRE_IMAGES=1
 NABEMU_GARENNE="${NABEMU_GARENNE:-$("$root/scripts/garenne.sh")}"
 export NABEMU_GARENNE
-# The suites that follow NABEMU_FIRMWARE run on each firmware; those that
-# pick their images themselves (lapin_fixed) run once, with lapin.
-on_r3=$("$root/scripts/lapin-suites.sh" r3)
-on_lapin=$("$root/scripts/lapin-suites.sh" lapin)
-read -ra suites <<<"$on_lapin"
-step "emulator: every test, on r3"
-# nextest runs every test of every binary at once, on every core.
-cargo nextest run --release --no-fail-fast -E "$on_r3"
+# lapin is the firmware under test (NABEMU_FIRMWARE=r3 runs the suite
+# on the C firmware it replaced). nextest runs every test of every
+# binary at once, on every core.
+step "emulator: every test, on lapin"
+cargo nextest run --release --no-fail-fast
 cargo test --release --doc
-step "the acceptance tests, on lapin"
-NABEMU_FIRMWARE=lapin cargo nextest run --release --no-fail-fast "${suites[@]}"
 step "the browser build"
 cargo clippy --release --lib --target wasm32-unknown-unknown -- -D warnings
 web/build.sh
