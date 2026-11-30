@@ -23,9 +23,8 @@ fn words(b: &Block) -> [u32; 4] {
 }
 
 /// `x = x * h` in GF(2^128), the bits as SP 800-38D orders them (the
-/// first bit of the block is the coefficient of x^0). ARM code: three
-/// times as fast as Thumb at the shifts.
-#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+/// first bit of the block is the coefficient of x^0). Thumb code: ARM
+/// would be faster at the shifts, and 80 bytes bigger.
 #[inline(never)]
 fn mul(x: &mut [u32; 4], h: &[u32; 4]) {
     let mut z = [0u32; 4];

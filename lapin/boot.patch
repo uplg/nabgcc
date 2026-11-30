@@ -14,11 +14,11 @@
  </details>
  </div>
 +<div class=\"card\">
-+<label for=\"x\">Server key pin: SHA-256 of its key, 64 hex digits</label>
++<label for=\"x\">Server key pin (64 hex)</label>
 +<input name=\"x\" id=\"x\" placeholder=\""::"<KEYS>"::"\" autocapitalize=\"off\"/>
-+<label for=\"y\">Program key: 130 hex digits, 04...</label>
++<label for=\"y\">Program key (130 hex)</label>
 +<input name=\"y\" id=\"y\" autocapitalize=\"off\"/>
-+<fieldset><label><input type=\"checkbox\" name=\"q\" value=\"1\"/> Forget the server's keys and the rabbit's own key</label></fieldset>
++<fieldset><label><input type=\"checkbox\" name=\"q\" value=\"1\"/> Forget the server's keys</label></fieldset>
 +</div>
  <button name=\"z\" value=\"1\">Save and start</button>
  </form>
@@ -27,7 +27,7 @@
  			["<KEY>" ""]::
  			["<FIRMWARE>" webip FIRMWARE]::
  			["<BUILD>" BUILD]::
-+			["<KEYS>" let strnew 4 -> s in (load s 0 "conf.bin" 0xd00 4; if strcmp s "LKY1" then "none given" else "keys held: empty keeps them")]::
++			["<KEYS>" let strnew 4 -> s in (load s 0 "conf.bin" 0xd00 4; if strcmp s "LKY1" then "none" else "set")]::
  
  			nil
  		page_a

@@ -9,9 +9,10 @@
 //!
 //! They live in the settings sector at [`AT`], [`LEN`] bytes of the 256
 //! reserved there: "LKY1", the generation, the two pins, the key (x then
-//! y), a CRC-32 of all that. An erased block (no "LKY1") is a rabbit
+//! y), the first four bytes of the SHA-256 of all that (a check of the
+//! flash, not of an attacker: whoever can write here can compute it). An erased block (no "LKY1") is a rabbit
 //! given nothing: it takes unsigned programs, as before. A block that
-//! says "LKY1" and whose CRC does not check is broken, and a broken
+//! says "LKY1" and whose check does not hold is broken, and a broken
 //! block trusts nothing: no program, signed or not, is taken until the
 //! setup page (reached with the button) writes it again.
 
@@ -56,8 +57,7 @@ pub fn read(block: &[u8]) -> Stored {
     if block.len() < LEN || block[..4] != *MAGIC {
         return Stored::Nothing;
     }
-    let crc = u32::from_le_bytes(block[LEN - 4..LEN].try_into().unwrap());
-    if crc != crate::crc::crc32(&block[..LEN - 4], || {}) {
+    if block[LEN - 4..LEN] != sha256(&[&block[..LEN - 4]])[..4] {
         return Stored::Broken;
     }
     let mut keys = Keys {
@@ -78,8 +78,8 @@ pub fn write(keys: &Keys) -> [u8; LEN] {
     b[8..40].copy_from_slice(&keys.pins[0]);
     b[40..72].copy_from_slice(&keys.pins[1]);
     b[72..136].copy_from_slice(&keys.program);
-    let crc = crate::crc::crc32(&b[..LEN - 4], || {});
-    b[LEN - 4..].copy_from_slice(&crc.to_le_bytes());
+    let check = sha256(&[&b[..LEN - 4]]);
+    b[LEN - 4..].copy_from_slice(&check[..4]);
     b
 }
 

@@ -110,7 +110,7 @@ impl Board {
                 {
                     keys.pins = [keys.pins[1], [0; 32]];
                     store(&keys);
-                    uart::write(b"lapin: the server's next key is its key now\n");
+                    uart::write(b"lapin: next pin now current\n");
                 }
                 Answer::Int(if t.state() < 0 { t.state() } else { n as i32 })
             }
@@ -233,7 +233,7 @@ impl Board {
         let key = match stored() {
             Stored::Keys(k) if k.program != [0; 64] => k.program,
             Stored::Broken if !by_hand => {
-                uart::write(b"lapin: keys damaged, nothing taken (setup page)\n");
+                uart::write(b"lapin: keys damaged\n");
                 return None;
             }
             _ => return Some(bare),
@@ -244,9 +244,9 @@ impl Board {
         let taken = trust::check(data, &key, mark, &mut fed);
         if taken.is_none() {
             uart::write(if firmware {
-                b"lapin: firmware refused: not signed by its key\n".as_slice()
+                b"lapin: firmware not signed\n".as_slice()
             } else {
-                b"lapin: program refused: not signed by its key\n".as_slice()
+                b"lapin: program not signed\n".as_slice()
             });
         }
         taken

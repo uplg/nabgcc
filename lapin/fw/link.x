@@ -4,7 +4,7 @@
    The RAM is laid out as the rescue core's (common.x). */
 MEMORY
 {
-  FLASH (rx)  : ORIGIN = 0x08005000, LENGTH = 124K
+  FLASH (rx)  : ORIGIN = 0x08005000, LENGTH = 104K
 }
 
 ENTRY(reset)
