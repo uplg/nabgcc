@@ -15,9 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use common::{garenne, garenne_log, lapin_target, wait};
 use nabemu::Machine;
-use nabemu::config::Config;
 use nabemu::elf::Elf;
-use nabemu::lan::{Lan, Response};
 
 /// The opcodes' names, from the machine's own list.
 fn op_names() -> HashMap<u32, String> {
@@ -190,28 +188,9 @@ fn short(name: &str) -> String {
 /// A rabbit whose settings name garenne's server, which also serves a
 /// short MP3 stream.
 fn rabbit() -> Machine {
-    let bytecode = garenne().expect("garenne (NABEMU_GARENNE)");
     let mut m = common::under_test();
-    let mut config = Config::new(common::SSID, common::wpa2().0);
-    config.server = "192.168.1.1/vl".into();
-    config.install(&mut m.soc.flash);
     m.air.push(common::terrier(common::wpa2().1));
-    let sound: Vec<u8> = (0..4 * 38)
-        .flat_map(|_| {
-            let mut frame = vec![0u8; 417];
-            frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
-            frame
-        })
-        .collect();
-    let mut lan = Lan::new();
-    lan.handler = Box::new(move |r| {
-        if r.target.contains("stream.mp3") {
-            Response::ok(sound.clone())
-        } else {
-            Response::ok(bytecode.clone())
-        }
-    });
-    m.lan = Some(lan);
+    common::garenne_and_a_stream(&mut m, garenne().expect("garenne (NABEMU_GARENNE)"));
     m
 }
 

@@ -20,25 +20,23 @@ const RAMAC: u32 = 0x7810_0008;
 const IN_FLASH: u32 = 0x100;
 
 /// 64 additions, then a loop of 64 turns of three instructions, then a
-/// branch to itself: (code, instructions run before that branch).
+/// branch to itself, in ARM or in Thumb: (code, instructions run before
+/// that branch).
 fn program(thumb: bool) -> (Vec<u8>, u64) {
+    // Each instruction in both sets.
+    let add: (u32, u16) = (0xE280_0001, 0x3001); // add r0, r0, #1
+    let count: (u32, u16) = (0xE3A0_1040, 0x2140); // mov r1, #64
+    let down: (u32, u16) = (0xE251_1001, 0x3901); // subs r1, r1, #1
+    let again: (u32, u16) = (0x1AFF_FFFC, 0xD1FC); // bne the add before
+    let stay: (u32, u16) = (0xEAFF_FFFE, 0xE7FE); // b .
+    let body = std::iter::repeat_n(add, 64).chain([count, add, down, again, stay]);
     let mut code = Vec::new();
-    if thumb {
-        let mut op = |h: u16| code.extend_from_slice(&h.to_le_bytes());
-        (0..64).for_each(|_| op(0x3001)); // adds r0, #1
-        op(0x2140); // movs r1, #64
-        op(0x3001); // adds r0, #1
-        op(0x3901); // subs r1, #1
-        op(0xD1FC); // bne the adds
-        op(0xE7FE); // b .
-    } else {
-        let mut op = |w: u32| code.extend_from_slice(&w.to_le_bytes());
-        (0..64).for_each(|_| op(0xE280_0001)); // add r0, r0, #1
-        op(0xE3A0_1040); // mov r1, #64
-        op(0xE280_0001); // add r0, r0, #1
-        op(0xE251_1001); // subs r1, r1, #1
-        op(0x1AFF_FFFC); // bne the add
-        op(0xEAFF_FFFE); // b .
+    for (arm, th) in body {
+        if thumb {
+            code.extend_from_slice(&th.to_le_bytes());
+        } else {
+            code.extend_from_slice(&arm.to_le_bytes());
+        }
     }
     (code, 64 + 1 + 64 * 3)
 }

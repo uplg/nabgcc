@@ -160,6 +160,37 @@ pub fn main_checkout() -> std::path::PathBuf {
     }
 }
 
+/// MPEG-1 layer III frames, 128 kb/s at 44.1 kHz, silent: what a
+/// streamed sound looks like to the codec.
+pub fn mp3(seconds: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..seconds * 38 {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+        out.extend(frame);
+    }
+    out
+}
+
+/// Garenne's server, as the settings name it (`192.168.1.1/vl`, on the
+/// home network): garenne for its bytecode, and four seconds of MP3 for
+/// `stream.mp3`, which `grn1 play /vl/stream.mp3` asks for.
+pub fn garenne_and_a_stream(m: &mut Machine, bytecode: Vec<u8>) {
+    let mut config = Config::new(SSID, wpa2().0);
+    config.server = "192.168.1.1/vl".into();
+    config.install(&mut m.soc.flash);
+    let sound = mp3(4);
+    let mut lan = Lan::new();
+    lan.handler = Box::new(move |r| {
+        if r.target.contains("stream.mp3") {
+            Response::ok(sound.clone())
+        } else {
+            Response::ok(bytecode.clone())
+        }
+    });
+    m.lan = Some(lan);
+}
+
 /// What garenne broadcast on its log port, UDP 9999, a line each.
 pub fn garenne_log(m: &Machine) -> Vec<String> {
     m.lan
