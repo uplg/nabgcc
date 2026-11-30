@@ -197,7 +197,7 @@ Each line names the test that shows it.
    C's settings as they are (`setup`, `join`).
 13. **Flash wear**: an update rewrites only the sectors that change.
 14. **Sound, tag reader, volume wheel**: as the C, or better where the
-   C is wrong (HANDOFF.md, deliberate differences).
+   C is wrong (`docs/lapin-inside.md`, deliberate differences).
 15. **The stick's radio chip.** The radio types were researched and
     named: Garen's module is an MSI MS-6877 (RT2571WF), whose FCC photos
     show an RT2528L, and r3's own driver marks the RT2528 "notre carte"
