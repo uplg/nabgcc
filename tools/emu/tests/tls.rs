@@ -72,12 +72,16 @@ fn rustls_server(id: &Identity, versions: &[&'static rustls::SupportedProtocolVe
                 PrivateKeyDer::Pkcs8(id.key.clone_key()),
             )
             .unwrap();
-    Server::Rustls(Box::new(ServerConnection::new(Arc::new(config)).unwrap()))
+    let mut s = ServerConnection::new(Arc::new(config)).unwrap();
+    // The stream test hands it more than its default 64 KB at once.
+    s.set_buffer_limit(None);
+    Server::Rustls(Box::new(s), 0)
 }
 
 /// The server on the other side of the raw frames.
 enum Server {
-    Rustls(Box<ServerConnection>),
+    /// rustls, and how many bytes more it sends after its answer.
+    Rustls(Box<ServerConnection>, usize),
     Tcp(TcpStream, std::process::Child),
 }
 
@@ -95,7 +99,7 @@ impl Server {
     fn exchange(&mut self, from_rabbit: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Server::Rustls(s) => {
+            Server::Rustls(s, bulk) => {
                 let mut at = from_rabbit;
                 while !at.is_empty() {
                     s.read_tls(&mut at).unwrap();
@@ -108,6 +112,9 @@ impl Server {
                     s.writer()
                         .write_all(b"HTTP/1.0 200 OK\r\n\r\nlapin hears rustls")
                         .unwrap();
+                    // Then a stream, as a sound fetched over TLS: rustls
+                    // cuts it in records of 16 KB.
+                    s.writer().write_all(&vec![0x55u8; *bulk]).unwrap();
                 }
                 while s.wants_write() {
                     s.write_tls(&mut out).unwrap();
@@ -146,6 +153,8 @@ struct Run {
     /// When the server's answer was printed.
     data_at: Option<u64>,
     data: String,
+    /// The bytes of a stream read so far, and when, as the probe says.
+    bulk: Vec<(usize, u64)>,
     /// The codec's gaps once the sound runs, and the least it held.
     gaps: Vec<(u64, u64)>,
     low: usize,
@@ -170,12 +179,17 @@ fn run(
     tamper: &mut dyn FnMut(&mut Vec<u8>),
     until: u64,
 ) -> Run {
+    let expect = match server {
+        Server::Rustls(_, bulk) => *bulk,
+        Server::Tcp(..) => 0,
+    };
     let mut r = Run {
         low: usize::MAX,
         ..Run::default()
     };
     let mut seen = 0;
     let mut sound_from = None;
+    let (mut queue, mut next_frame, mut sent) = (Vec::<u8>::new(), 0u64, 0usize);
     loop {
         let now = m.soc.millis() + 1;
         m.run_until_ms(now);
@@ -184,7 +198,7 @@ fn run(
         while let Some(p) = lan.local.pop_front() {
             up.extend(p);
         }
-        let mut down = if up.is_empty() && matches!(server, Server::Rustls(_)) {
+        let mut down = if up.is_empty() && matches!(server, Server::Rustls(..)) {
             Vec::new()
         } else {
             server.exchange(&up)
@@ -192,8 +206,20 @@ fn run(
         if !down.is_empty() {
             tamper(&mut down);
         }
-        for chunk in down.chunks(1400) {
-            assert!(lan.send_local(chunk));
+        // Paced, a frame every 5 ms at most (280 KB/s, more than the
+        // rabbit deciphers): raw frames have no retransmission, and a
+        // burst would overflow the stick's queue or the firmware's inbox.
+        queue.extend(down);
+        // And a window, as TCP would keep: no more than 24 KB beyond what
+        // the probe says it has read (raw frames have no flow control,
+        // and the probe holds what it has not taken yet in its heap).
+        let read = r.bulk.last().map_or(0, |b| b.0);
+        if now >= next_frame && !queue.is_empty() && sent < read + 24 * 1024 + 4096 {
+            let n = queue.len().min(1400);
+            assert!(lan.send_local(&queue[..n]));
+            queue.drain(..n);
+            sent += n;
+            next_frame = now + 5;
         }
         // The probe's lines, whole ones only, as they come.
         let console = m.console();
@@ -208,6 +234,12 @@ fn run(
                 r.states.push((s, t));
             } else if line.starts_with("TLS DATA ") {
                 r.data_at.get_or_insert(now);
+            } else if let Some(rest) = line.strip_prefix("TLS BULK ") {
+                r.data_at.get_or_insert(now);
+                let mut f = rest.split(' ');
+                let n = f.next().unwrap().parse().unwrap();
+                let t = f.next().unwrap().trim().parse().unwrap();
+                r.bulk.push((n, t));
             }
         }
         seen = seen.max(end);
@@ -221,8 +253,9 @@ fn run(
         if sound_from.is_some_and(|f| now > f) {
             r.low = r.low.min(codec.buffered);
         }
-        let done =
-            r.data_at.is_some_and(|t| now > t + 300) || r.last_state().is_some_and(|s| s < 0);
+        let streamed = r.bulk.last().map_or(0, |b| b.0) >= expect;
+        let done = r.data_at.is_some_and(|t| now > t + 300) && streamed
+            || r.last_state().is_some_and(|s| s < 0);
         if done || r.start.is_some_and(|s| now > s + until) || now > 120_000 {
             break;
         }
@@ -300,6 +333,40 @@ fn a_handshake_with_rustls_on_the_rabbit() {
     );
     assert!(opened <= HANDSHAKE_BUDGET_MS, "handshake {opened} ms");
     assert_eq!(r.gaps, [], "the sound stopped during the handshake");
+}
+
+/// A sound's worth of data over TLS, in full records (16 KB, opened in
+/// steps of `OPEN_STEP`), while a sound plays: no gap, and the rate.
+#[test]
+fn a_stream_over_tls_keeps_the_sound_playing() {
+    let Some(image) = lapin() else { return };
+    let id = identity("stream");
+    let mut m = rabbit(&image, [id.pin, [0; 32]]);
+    let mut server = rustls_server(&id, &[&rustls::version::TLS13]);
+    if let Server::Rustls(_, bulk) = &mut server {
+        *bulk = 128 * 1024;
+    }
+    let r = run(&mut m, &mut server, &mut |_| {}, 60_000);
+    let (Some(first), Some(last)) = (r.bulk.first(), r.bulk.last()) else {
+        let c = m.console();
+        let at = c.find("TLS STATE 2").unwrap_or(0);
+        panic!(
+            "{r:?}\n{:?}\n{}",
+            m.events,
+            &c[at..(at + 2500).min(c.len())]
+        );
+    };
+    assert!(last.0 >= 128 * 1024, "{r:?}");
+    let rate = (last.0 - first.0) as f64 / ((last.1 - first.1) as f64 / 1000.0);
+    let (program, irq, unfed) = limits(&m);
+    eprintln!(
+        "stream: {} bytes, {rate:.0} bytes a second; sound gaps {:?}, at least {} bytes in \
+         the codec; program stack {program} B, interrupt stack {irq} B, watchdog unfed {unfed} ms",
+        last.0, r.gaps, r.low
+    );
+    assert_eq!(r.gaps, [], "the sound stopped while the stream came");
+    // A 32 kb/s MP3 needs 4 KB a second.
+    assert!(rate > 8000.0, "{rate} bytes a second");
 }
 
 #[test]
@@ -397,6 +464,11 @@ fn a_handshake_with_openssl_on_the_rabbit() {
     };
     let mut server = Server::Tcp(tcp, child);
     let mut m = rabbit(&image, [id.pin, [0; 32]]);
-    let (_, opened) = opens(&mut m, &mut server, "HTTP/1.0 200");
+    let r = run(&mut m, &mut server, &mut |_| {}, 20_000);
+    let opened = r
+        .opened_in()
+        .unwrap_or_else(|| panic!("never opened: {r:?}"));
+    // s_server's page is long: the probe counts it rather than prints it.
+    assert!(r.bulk.last().is_some_and(|b| b.0 > 1000), "{r:?}");
     eprintln!("openssl: open {opened} ms after tlsStart");
 }

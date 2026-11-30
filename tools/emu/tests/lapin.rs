@@ -207,7 +207,15 @@ fn the_wpa3_exchange_is_right_and_fast_enough_on_the_arm7() {
         }
     });
     let console = m.console();
-    for check in ["commit ok", "keys ok", "confirm ok", "hash-to-element ok"] {
+    for check in [
+        "commit ok",
+        "keys ok",
+        "confirm ok",
+        "hash-to-element ok",
+        "ecdh ok",
+        "verify ok",
+        "records ok",
+    ] {
         assert!(console.contains(check), "{console}");
     }
     assert_eq!(m.events, []);
@@ -236,6 +244,31 @@ fn the_wpa3_exchange_is_right_and_fast_enough_on_the_arm7() {
     for step in ["hunting", "commit", "shared", "point", "element"] {
         assert!(took(step) < 2000.0, "{step} takes {} ms", took(step));
     }
+
+    // TLS (lapin 0.2): the three public-key steps of a handshake, then
+    // what its records cost. Run on a real rabbit, the bench prints the
+    // same markers: these are the figures to compare it with.
+    eprintln!(
+        "TLS: key share {} ms, shared secret {} ms, signature check {} ms; AES-GCM 1 KB {} ms, \
+         16 KB {} ms; AES-CCM 1 KB {} ms; SHA-256 16 KB {} ms",
+        took("keygen"),
+        took("ecdh"),
+        took("verify"),
+        took("gcm 1 KB"),
+        took("gcm 16 KB"),
+        took("ccm 1 KB"),
+        took("sha256 16 KB")
+    );
+    // The budget of a handshake's arithmetic: under 1.7 s in all (the
+    // signature check is its two multiplications and an inversion
+    // modulo n of about 380 products).
+    assert!(took("keygen") + took("ecdh") + took("verify") < 1700.0);
+    // AES is byte by byte, as CCMP's (no tables but the S-box): about
+    // 50 ms a kilobyte, 20 KB a second, five times what a 32 kb/s MP3
+    // needs. A record of the line (1 KB) under 60 ms, a full one under
+    // 900.
+    assert!(took("gcm 1 KB") < 60.0);
+    assert!(took("gcm 16 KB") < 900.0);
 }
 
 #[test]

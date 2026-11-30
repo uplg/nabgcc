@@ -7,7 +7,8 @@
 // fed from its loop, to show the handshake does not starve it.
 //
 // Console lines, for the test: TLS START <slot> <ms>, TLS STATE <state>
-// <ms> at each change, TLS DATA <text>.
+// <ms> at each change, TLS DATA <text> for a short read, TLS BULK <bytes
+// so far> <ms> for a long one.
 //
 // Built by build.sh (the Metal compiler that knows lapin's natives);
 // probe.bc is committed.
@@ -25,6 +26,7 @@ var last;;
 var asked;;
 var header;;
 var samples;;
+var got;;
 
 // 16-bit samples at 8 kHz, one channel, no end.
 fun mkheader=
@@ -75,13 +77,19 @@ fun loop=
 			if st!=last then (Secho "TLS STATE "; Iecho st; Secho " "; Iecholn time_ms; set last=st);
 			if st==2 && asked==nil then (set asked=1; tlsSend slot ASK 0 strlen ASK)
 		);
-		let tlsRecv slot -> s in if s!=nil then (Secho "TLS DATA "; Secholn s);
+		let tlsRecv slot -> s in if s!=nil then
+		(
+			set got=got+strlen s;
+			if (strlen s)<200 then (Secho "TLS DATA "; Secholn s; 0)
+			else (Secho "TLS BULK "; Iecho got; Secho " "; Iecholn time_ms; 0)
+		);
 		0
 	);
 	0;;
 
 fun main=
 	set pend="";
+	set got=0;
 	set header=mkheader;
 	set samples=mksamples;
 	playStart 1024 #feed;
