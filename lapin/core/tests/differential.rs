@@ -34,13 +34,16 @@ impl Rng {
 }
 
 fn rounds() -> usize {
-    std::env::var("LAPIN_DIFF_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200)
+    std::env::var("LAPIN_DIFF_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200)
 }
 
 #[test]
 fn aes_gcm_against_rustcrypto() {
     use aes_gcm::aead::{AeadInOut, KeyInit};
-    let mut r = Rng(0x1A9_1D);
+    let mut r = Rng(0x0001_A91D);
     for _ in 0..rounds() {
         let key: [u8; 16] = r.array();
         let nonce: [u8; 12] = r.array();
@@ -54,7 +57,10 @@ fn aes_gcm_against_rustcrypto() {
         let ours = gcm::Gcm::new(&key);
         let mut got = msg.clone();
         let tag = ours.seal(&nonce, &aad, &mut got);
-        assert_eq!((got.clone(), tag.to_vec()), (want.clone(), want_tag.to_vec()));
+        assert_eq!(
+            (got.clone(), tag.to_vec()),
+            (want.clone(), want_tag.to_vec())
+        );
         // Opened back, and an altered one refused by both.
         let mut back = got.clone();
         assert!(ours.open(&nonce, &aad, &mut back, &tag));
@@ -66,7 +72,12 @@ fn aes_gcm_against_rustcrypto() {
             assert!(!ours.open(&nonce, &aad, &mut got, &tag));
             assert!(
                 theirs
-                    .decrypt_inout_detached(&nonce.into(), &aad, theirs_copy.as_mut_slice().into(), &want_tag)
+                    .decrypt_inout_detached(
+                        &nonce.into(),
+                        &aad,
+                        theirs_copy.as_mut_slice().into(),
+                        &want_tag
+                    )
                     .is_err()
             );
         }
@@ -78,11 +89,15 @@ fn aes_ccm_against_rustcrypto() {
     use ccm::aead::{AeadInOut, KeyInit};
     type Ccm8 = ccm::Ccm<::aes::Aes128, ccm::consts::U8, ccm::consts::U12>;
     type Ccm16 = ccm::Ccm<::aes::Aes128, ccm::consts::U16, ccm::consts::U12>;
-    let mut r = Rng(0xCC_44);
+    let mut r = Rng(0xCC44);
     for _ in 0..rounds() {
         let key: [u8; 16] = r.array();
         let nonce: [u8; 12] = r.array();
-        let aad = { let mut v = r.some(40); v.push(1); v };
+        let aad = {
+            let mut v = r.some(40);
+            v.push(1);
+            v
+        };
         let msg = r.some(300);
         let a = lapin_core::aes::Aes::new(&key);
         for t in [8usize, 16] {
@@ -108,9 +123,12 @@ fn aes_ccm_against_rustcrypto() {
 
 #[test]
 fn ecdh_against_rustcrypto() {
-    let mut r = Rng(0xEC_D4);
+    let mut r = Rng(0xECD4);
     for _ in 0..rounds() / 10 {
-        let (a, b) = (p256::SecretKey::from_slice(&r.array::<32>()), p256::SecretKey::from_slice(&r.array::<32>()));
+        let (a, b) = (
+            p256::SecretKey::from_slice(&r.array::<32>()),
+            p256::SecretKey::from_slice(&r.array::<32>()),
+        );
         let (Ok(a), Ok(b)) = (a, b) else { continue };
         let theirs = p256::ecdh::diffie_hellman(a.to_nonzero_scalar(), b.public_key().as_affine());
         let point = b.public_key().to_sec1_bytes();
@@ -124,22 +142,33 @@ fn ecdh_against_rustcrypto() {
 #[test]
 fn ecdsa_against_rustcrypto() {
     use p256::ecdsa::signature::hazmat::PrehashSigner;
-    let mut r = Rng(0xEC_D5A);
+    let mut r = Rng(0x0ECD_5A00);
     let n = lapin_core::p256::to_bytes(&lapin_core::p256::N);
     for i in 0..rounds() / 10 {
-        let Ok(sk) = p256::ecdsa::SigningKey::from_slice(&r.array::<32>()) else { continue };
-        let key: [u8; 64] = sk.verifying_key().to_sec1_point(false).as_bytes()[1..].try_into().unwrap();
+        let Ok(sk) = p256::ecdsa::SigningKey::from_slice(&r.array::<32>()) else {
+            continue;
+        };
+        let key: [u8; 64] = sk.verifying_key().to_sec1_point(false).as_bytes()[1..]
+            .try_into()
+            .unwrap();
         let digest: [u8; 32] = if i == 0 { n } else { r.array() };
         let sig: p256::ecdsa::Signature = sk.sign_prehash(&digest).unwrap();
         let rs: [u8; 64] = sig.to_bytes().into();
-        assert!(trust::verify(&key, &digest, &rs, &mut || {}), "a valid signature, round {i}");
+        assert!(
+            trust::verify(&key, &digest, &rs, &mut || {}),
+            "a valid signature, round {i}"
+        );
         // Its DER, as TLS carries it, parses to the same r and s.
         let der = sig.to_der();
         let (rr, ss) = tls::signature(der.as_bytes()).unwrap();
         assert_eq!([rr, ss].concat(), rs);
         // Malleated (n - s): valid for ECDSA too.
         let s = lapin_core::p256::from_bytes(rs[32..].try_into().unwrap());
-        let neg = lapin_core::p256::to_bytes(&lapin_core::p256::sub_mod(&[0; 8], &s, &lapin_core::p256::N));
+        let neg = lapin_core::p256::to_bytes(&lapin_core::p256::sub_mod(
+            &[0; 8],
+            &s,
+            &lapin_core::p256::N,
+        ));
         let mut m = rs;
         m[32..].copy_from_slice(&neg);
         assert!(trust::verify(&key, &digest, &m, &mut || {}));
@@ -181,14 +210,22 @@ fn hashes_and_hkdf_against_rustcrypto() {
         // HKDF-Expand-Label, as RFC 8446 7.1 spells it.
         let secret: [u8; 32] = r.array();
         let mut label_out = [0u8; 32];
-        tls::expand_label(&secret, b"c hs traffic", &info[..info.len().min(32)], &mut label_out);
+        tls::expand_label(
+            &secret,
+            b"c hs traffic",
+            &info[..info.len().min(32)],
+            &mut label_out,
+        );
         let ctx = &info[..info.len().min(32)];
         let mut hkdf_info = vec![0, 32, 6 + 12];
         hkdf_info.extend_from_slice(b"tls13 c hs traffic");
         hkdf_info.push(ctx.len() as u8);
         hkdf_info.extend_from_slice(ctx);
         let mut want = [0u8; 32];
-        hkdf::Hkdf::<sha2::Sha256>::from_prk(&secret).unwrap().expand(&hkdf_info, &mut want).unwrap();
+        hkdf::Hkdf::<sha2::Sha256>::from_prk(&secret)
+            .unwrap()
+            .expand(&hkdf_info, &mut want)
+            .unwrap();
         assert_eq!(label_out, want);
     }
 }
