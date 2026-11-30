@@ -55,8 +55,10 @@ fn a_signed_program_is_taken_and_anything_else_refused() {
         trust::check(&signed, &key, trust::PROGRAM, &mut || steps += 1),
         Some(program.len())
     );
-    // Fed between steps of twelve units: two multiplications of 78.
-    assert_eq!(steps, 13);
+    // Fed between steps of twelve units: the inversion's three, then two
+    // multiplications of 78 units, seven steps each, the last of all
+    // giving the answer.
+    assert_eq!(steps, 16);
     // Not as a firmware image: the mark is signed.
     assert_eq!(
         trust::check(&signed, &key, trust::FIRMWARE, &mut || {}),

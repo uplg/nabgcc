@@ -17,6 +17,12 @@ use crate::{flash, uart, watchdog};
 /// TLS connections at once: the line to the server and a fetch beside it.
 pub const SLOTS: usize = 2;
 
+/// The public-key work of a connection done in a turn of the main loop:
+/// eight units of a scalar multiplication, about 40 ms on the rabbit,
+/// so that the turn's other work (a record deciphered, the bytecode's
+/// own) still leaves the codec its buffer (`tools/emu/tests/tls.rs`).
+pub const STEP_UNITS: usize = 8;
+
 /// garenne's own key in the settings (`clapier/docs/line.md`): what
 /// "forget" clears besides lapin's block.
 const GARENNE_KEY: usize = 0xE00;
@@ -261,13 +267,12 @@ impl Board {
         taken
     }
 
-    /// The public-key work of a connection, a step at a time (twelve
-    /// units, about 60 ms on the rabbit): one connection a turn of the
-    /// main loop.
+    /// The public-key work of a connection, a step at a time
+    /// ([`STEP_UNITS`]): one connection a turn of the main loop.
     #[inline(never)]
     pub(super) fn tls_work(&mut self) {
         if let Some(t) = self.tls.iter_mut().find(|t| t.busy()) {
-            t.work(12);
+            t.work(STEP_UNITS);
         }
     }
 

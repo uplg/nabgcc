@@ -681,15 +681,23 @@ fn mont_mul_n(a: &Limbs, b: &Limbs) -> Limbs {
 pub struct Verify {
     mul: Mul,
     q: Point,
-    u2: Limbs,
+    e: Limbs,
     r: Limbs,
+    /// s in Montgomery form, and 1/s being raised (Fermat: s^(n-2)),
+    /// with the exponent's bits still to go: in steps too, the
+    /// inversion alone being 380 products modulo n.
+    sm: Limbs,
+    w: Limbs,
+    bits: u16,
+    u2: Limbs,
     /// `u1 G`, once the first multiplication is done.
     first: Option<Point>,
 }
 
 impl Verify {
-    /// The two multiplications' units of work.
-    pub const UNITS: usize = 2 * Mul::UNITS;
+    /// The inversion's units of work (eight bits of the exponent each),
+    /// then the two multiplications'.
+    pub const UNITS: usize = 32 + 2 * Mul::UNITS;
 
     pub const IDLE: Verify = Verify {
         mul: Mul::IDLE,
@@ -698,8 +706,12 @@ impl Verify {
             y: Fe::ZERO,
             z: Fe::ZERO,
         },
-        u2: [0; 8],
+        e: [0; 8],
         r: [0; 8],
+        sm: [0; 8],
+        w: [0; 8],
+        bits: 0,
+        u2: [0; 8],
         first: None,
     };
 
@@ -715,25 +727,13 @@ impl Verify {
             return false;
         }
         // The digest is as long as the order: its value modulo n.
-        let e = reduce(&from_bytes(digest), &N);
-        // w = 1/s, by Fermat: s^(n-2), in Montgomery form.
-        let sm = mont_mul_n(&s, &RN2);
-        let mut exponent = N;
-        exponent[0] -= 2;
-        let mut w = RN;
-        for i in (0..256).rev() {
-            w = mont_mul_n(&w, &w);
-            if exponent[i / 32] >> (i % 32) & 1 != 0 {
-                w = mont_mul_n(&w, &sm);
-            }
-        }
-        // A Montgomery product with one plain factor is plain.
-        let u1 = mont_mul_n(&e, &w);
-        self.u2 = mont_mul_n(&r, &w);
+        self.e = reduce(&from_bytes(digest), &N);
+        self.sm = mont_mul_n(&s, &RN2);
+        self.w = RN;
+        self.bits = 256;
         self.r = r;
         self.q = *q;
         self.first = None;
-        self.mul.reset(&Point::generator(), &u1);
         true
     }
 
@@ -742,6 +742,29 @@ impl Verify {
     #[inline(never)]
     #[optimize(size)]
     pub fn step(&mut self, n: usize) -> Option<bool> {
+        if self.bits > 0 {
+            // w = 1/s, by Fermat: s^(n-2), in Montgomery form, eight
+            // bits of the exponent a unit.
+            let mut exponent = N;
+            exponent[0] -= 2;
+            let mut todo = 8 * n;
+            while todo > 0 && self.bits > 0 {
+                self.bits -= 1;
+                let i = self.bits as usize;
+                self.w = mont_mul_n(&self.w, &self.w);
+                if exponent[i / 32] >> (i % 32) & 1 != 0 {
+                    self.w = mont_mul_n(&self.w, &self.sm);
+                }
+                todo -= 1;
+            }
+            if self.bits == 0 {
+                // A Montgomery product with one plain factor is plain.
+                let u1 = mont_mul_n(&self.e, &self.w);
+                self.u2 = mont_mul_n(&self.r, &self.w);
+                self.mul.reset(&Point::generator(), &u1);
+            }
+            return None;
+        }
         let p = self.mul.step(n)?;
         let Some(first) = self.first else {
             self.first = Some(p);

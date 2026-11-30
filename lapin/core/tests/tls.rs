@@ -150,8 +150,9 @@ fn a_handshake_with_rustls_and_data_both_ways() {
     assert!(!p.server.is_handshaking());
     assert_eq!(p.server.server_name(), Some("clapier.test"));
     // Four scalar multiplications (the key share, the shared secret,
-    // the signature's two), in steps of twelve units.
-    assert_eq!(p.units, 4 * 78usize.div_ceil(12) * 12);
+    // the signature's two) of seven steps of twelve units each, and the
+    // signature's inversion in three (96 bits of its exponent a step).
+    assert_eq!(p.units, (4 * 7 + 3) * 12);
 
     // Rabbit to server, in several records.
     let message = vec![b'r'; 6000];
