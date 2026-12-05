@@ -14,7 +14,8 @@ It includes:
 - the boot bytecode's 24.9 KB, packed to 13.9 KB in upkr's format
   (`lapin/core/src/upkr.rs`). It is unpacked into the machine's memory
   at every start (131 ms on the emulated rabbit, against 20 for the
-  LZSS of 0.1) and checked there against the CRC-32 of what was packed.
+  LZSS of 0.1; some 80 ms more since its coder's bit is called rather
+  than inlined outside the literals, for 411 bytes) and checked there against the CRC-32 of what was packed.
   A mismatch is a failed start.
 - the Wi-Fi stick's 8051 program, packed the same way (1 017 bytes for
   1 600), unpacked into the external RAM before each load and checked
