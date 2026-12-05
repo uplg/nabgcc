@@ -22,6 +22,10 @@ November 2026.
 > lapin pairs with [clapier](https://github.com/synthe-se/clapier): one
 > program on any always-on machine at home, and a web page to drive your
 > rabbits.
+> No machine at home? The community clapier,
+> [clapier.synthe.se](https://clapier.synthe.se), is open to everyone
+> and free: the same program, and its page flashes lapin into your
+> rabbit from your phone.
 
 ## Update your rabbit
 
