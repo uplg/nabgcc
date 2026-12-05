@@ -31,8 +31,10 @@ itself. You need the rabbit, its power supply, and a computer or a
 phone with Wi-Fi. Count ten minutes.
 
 **If your rabbit never left Violet's own firmware**: it has the same
-update page, but lapin has not been tested from it yet. Please
-[tell us](https://github.com/uplg/nabgcc/issues) before you start.
+update page. lapin 0.1 has been sent through it once, to a real rabbit
+whose boot bytecode was 0.0.0.10 (2026-12-05), and the emulator tests
+it from 0.0.0.12. Please
+[tell us](https://github.com/uplg/nabgcc/issues) how it went.
 
 **Before you start.** In the first second of the update, the old
 firmware replaces its own first pages. A power cut in that second can
