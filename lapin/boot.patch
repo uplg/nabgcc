@@ -92,10 +92,10 @@
 -<label><input type=\"radio\" name=\"m\" "::"<ENC-WPA2>"::" value=\""::"<ENC-VWPA2>"::"\"/> WPA2 / WPA3</label>
 +<style>:root{color-scheme:light dark}body{font-family:sans-serif;max-width:26rem;margin:auto;padding:1rem}label{display:block;margin-top:.6rem}input,select,button{width:100%;box-sizing:border-box;padding:.4rem;font:inherit}[type=radio],[type=checkbox]{width:auto}</style>
 +<h1>Nabaztag setup</h1>
-+<p>Rabbit "::"<MAC>"::"</p>
++<p>Rabbit "::"<MAC>"::"
 +<form action=b.htm>
-+<label>Networks heard right now<select name=w><option value=->choose here or type below</option>"::"<SCAN>"::"</select></label>
-+<label>Network name (if not in the list)<input name=k value=\""::"<SSID>"::"\" autocapitalize=off autocorrect=off></label>
++<label>Networks heard<select name=w><option value=->choose, or type below</option>"::"<SCAN>"::"</select></label>
++<label>Network name, if not listed<input name=k value=\""::"<SSID>"::"\" autocapitalize=off autocorrect=off></label>
 +<fieldset><legend>Security</legend>
 +<label><input type=radio name=m "::"<ENC-NONE>"::" value=0> None</label>
 +<label><input type=radio name=m "::"<ENC-WEP>"::" value=16> WEP</label>
@@ -135,9 +135,9 @@
 -<html lang=\"en\"><head>
 -<meta charset=\"utf-8\"/>
 -<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>
-+<label>Key (leave empty to keep the current one)<input name=n autocapitalize=off autocorrect=off></label>
++<label>Key (empty: unchanged)<input name=n autocapitalize=off autocorrect=off></label>
 +<label>Server<input name=a value=\""::"<SERVER>"::"\" autocapitalize=off autocorrect=off></label>
-+<details><summary>Advanced: WEP authentication, static IP, proxy</summary>
++<details><summary>WEP authentication, static IP, proxy</summary>
 +<label>WEP authentication<select name=l>"::"<AUTH>"::"</select></label>
 +<label>DHCP<select name=f>"::"<DHCP>"::"</select></label>
 +<label>IP address<input name=g value="::"<NETIP>"::"></label>
@@ -147,7 +147,7 @@
 +<label>Use a proxy<select name=c>"::"<PROXY>"::"</select></label>
 +<label>Proxy IP<input name=d value="::"<PROXYIP>"::"></label>
 +<label>Proxy port<input name=e value="::"<PROXYPORT>"::"></label>
-+<p>Violet account (set by the platform): login <code>"::"<LOGIN>"::"</code>, password <code>"::"<PWD>"::"</code></p>
++<p>Violet login <code>"::"<LOGIN>"::"</code> password <code>"::"<PWD>"::"</code>
 +</details>
 +<fieldset><legend>Keys</legend>
 +<label>Server key pin (64 hex)<input name=x placeholder="::"<KEYS>"::" autocapitalize=off autocorrect=off></label>
@@ -169,7 +169,7 @@
 -</body></html>";;
 +<style>:root{color-scheme:light dark}body{font-family:sans-serif;max-width:26rem;margin:auto;padding:1rem}</style>
 +<h1>Saved</h1>
-+<p>The rabbit restarts on your network: its four lights go from orange to green. You are disconnected from it: rejoin your usual Wi-Fi.</p>";;
++<p>The rabbit restarts on your network (lights orange, then green). Rejoin your usual Wi-Fi.";;
  
 -var page_u=
 -"<!DOCTYPE html>
@@ -188,14 +188,14 @@
 -<button>Upload and flash</button>
 +<style>:root{color-scheme:light dark}body{font-family:sans-serif;max-width:26rem;margin:auto;padding:1rem}</style>
 +<h1>Firmware update</h1>
-+<p>Prefer the <b>flash-nabaztag</b> tool from the clapier releases: it paces the upload and shows progress. This page works too, but blind and slow: do not close it or cut the power while it runs.</p>
++<p>Prefer clapier's <b>flash-nabaztag</b> tool: it shows progress. This page is blind and slow: keep it open and the power on while it runs.
 +<form method=POST action=c enctype=multipart/form-data>
 +<input type=file name=firmware>
 +<p><button>Upload and flash</button></p>
  </form>
 -<p><a href=\"a.htm\">back to setup</a></p>
 -</body></html>";;
-+<p><a href=a.htm>Back to setup</a></p>";;
++<p><a href=a.htm>Back to setup</a>";;
  
 -var page_error=
 -"<!DOCTYPE html>
@@ -213,7 +213,7 @@
 -</body></html>";;
 +<style>:root{color-scheme:light dark}body{font-family:sans-serif;max-width:26rem;margin:auto;padding:1rem}</style>
 +<h1>Oops</h1>
-+<p>Something went wrong. <a href=a.htm>Back to setup</a></p>";;
++<p>Something went wrong. <a href=a.htm>Back to setup</a>";;
  }
  
  fun filterweb val=
