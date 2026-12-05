@@ -50,7 +50,7 @@ restarted by itself.
 ### 1. Download lapin
 
 From the [latest release](https://github.com/uplg/nabgcc/releases/latest),
-take **`lapin-0.1.sim`**. Keep it on the computer or phone you will use.
+take **`lapin-0.2.sim`**. Keep it on the computer or phone you will use.
 
 ### 2. Put the rabbit in setup mode
 
@@ -77,7 +77,7 @@ Wi-Fi network that has no internet, and the next step then fails.
 2. Follow the link to the firmware update: *update the firmware* at the
    bottom of the page, or *Click here for firmware upgrade* on an older
    page. You can also go straight to http://192.168.0.1/u.htm.
-3. Choose the `lapin-0.1.sim` file and send it.
+3. Choose the `lapin-0.2.sim` file and send it.
 
 The rabbit takes the file, writes it, and restarts by itself. Give it a
 minute. Do not unplug it.
@@ -103,7 +103,7 @@ type your Wi-Fi password in again here and save.
 
 ### 6. Check
 
-In clapier's web page, your rabbit shows `lapin0.1` as its firmware.
+In clapier's web page, your rabbit shows `lapin0.2` as its firmware.
 From then on, updates arrive over the network: no button, no setup
 mode.
 
@@ -112,7 +112,7 @@ mode.
 clapier ships a small tool that does step 4 for you, once you have
 joined the rabbit's network:
 
-    flash-nabaztag lapin-0.1.sim
+    flash-nabaztag lapin-0.2.sim
 
 It sends the file to the same update page.
 
@@ -121,7 +121,7 @@ It sends the file to the same update page.
 - **The rabbit shows a network called `Nabaztag-secours-…`.** That is
   lapin's rescue program: the update did not finish, and the rabbit is
   asking for the file again. Join that network (no password, mobile data
-  off), open http://192.168.0.1, send **`lapin-0.1.bin`** (the `.bin`
+  off), open http://192.168.0.1, send **`lapin-0.2.bin`** (the `.bin`
   file of the release this time), and press the button on the rabbit's
   head when the page asks.
 - **Nothing for five minutes.** Unplug the rabbit and plug it back in,
@@ -152,7 +152,7 @@ has a test.
 
     garenne-ctl --ip <your rabbit's address> lapin
 
-    LAPN lapin0.1 up=1 link=wpa3 pw=1 key=10 akm=0004 over=0100 sel=1 ofail=0 strikes=0 held=1
+    LAPN lapin0.2 up=1 link=wpa3 pw=1 key=10 akm=0004 over=0100 sel=1 ofail=0 strikes=0 held=1
 
 That line is the firmware's identity card: its name, and what its Wi-Fi
 link really runs on (`link=wpa3`). An older firmware answers that it
@@ -215,7 +215,7 @@ the rabbit joined with WPA3 the same night.
     cd lapin && ./build.sh
 
 It needs a nightly Rust toolchain and makes `target/lapin-full.bin`,
-the file a rabbit takes (the release's `lapin-0.1.bin`). The `.sim` is
+the file a rabbit takes (the release's `lapin-0.2.bin`). The `.sim` is
 the same file wrapped the way the update page expects, made by
 `tools/mkfirmware`.
 
