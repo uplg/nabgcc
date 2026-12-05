@@ -50,11 +50,11 @@ What it taught, now in the procedure:
   `akm=0004`), and lapin first joined with WPA2. It reads the override
   elements since (`lapin/core/src/wifi.rs`, RSN overriding), and the
   card then said `link=wpa3 sel=1 held=1`: the first WPA3 link on a
-  real stick, the frames protected by the firmware itself. Still to be
-  told by a rabbit: the rescue core's two gestures and the console's
-  lines. Told since: the update page (once from Violet's firmware,
-  below) and the rescue network (a rabbit unplugged in the middle of an
-  update came back through it).
+  real stick, the frames protected by the firmware itself. Told by a
+  rabbit since: the update page (once from Violet's firmware, below),
+  the rescue network (a rabbit unplugged in the middle of an update
+  came back through it), the rescue core's two gestures and the
+  console's lines.
 
 ## Done once: the second rabbit, 2026-12-05
 

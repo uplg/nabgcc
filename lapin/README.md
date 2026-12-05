@@ -160,9 +160,7 @@ the rescue core finished the write from the external RAM is not known.
 The emulator covers Violet's firmware with boot bytecode 0.0.0.12, when
 its image is in `artifacts/` (`tools/emu/tests/update_page.rs`).
 
-The rescue network has been used on a real rabbit: unplugged in the
-middle of an update, the rabbit came back through it.
-
-Not yet exercised on a real rabbit: the rescue core's two button
-gestures, and the console's lines, which nobody has read
-(`../docs/first-flash.md`).
+The rescue has been exercised on a real rabbit too
+(`../docs/first-flash.md`): its network, through which a rabbit
+unplugged in the middle of an update came back, the rescue core's two
+button gestures, and the console's lines.
