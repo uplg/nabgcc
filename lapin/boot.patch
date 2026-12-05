@@ -9,7 +9,47 @@
  
  ifdef SIMU
  {
-@@ -1710,113 +1708,68 @@
+@@ -63,11 +61,9 @@
+ // --------------- UTIL debut
+ //fun strcmp a b = vstrcmp a 0 b 0 nil;;
+ fun strstr s p i=strfind s i p 0 nil;;
+-fun itoanil l=if l==nil then '0'::nil else l;;
+ fun listlen l=if l==nil then 0 else 1+listlen tl l;;
+ fun listrem l x=if l!=nil then if x==hd l then tl l else (hd l)::listrem tl l x;;
+ fun slistlen l=	if l==nil then 0 else (strlen hd l)+slistlen tl l;;
+-fun listnth l i=if !i then hd l else if i>0 then listnth tl l i-1;;
+ fun listreplacestr l key val=
+ 	if l!=nil then if !strcmp hd l key then val::listreplacestr tl l key val else (hd l)::listreplacestr tl l key val;;
+ 
+@@ -125,8 +121,6 @@
+ 
+ fun select l a f= if l!=nil then let hd l-> x in if call f [x a] then x::select tl l a f else select tl l a f;;
+ 
+-fun conc p q=if p==nil then q else (hd p)::conc tl p q;;
+-
+ fun _useparamip s i val j=
+ 	if i<4 then
+ 	let strstr val "." j -> k in
+@@ -454,9 +448,6 @@
+ fun regudp port cb=
+ 	set ludp=[port cb]::remudp ludp port;;
+ 
+-fun unregudp port=
+-	set ludp=remudp ludp port;;
+-
+ fun resetudp= set ludp=nil;;
+ 
+ fun cbnetudp src mac=
+@@ -720,8 +711,6 @@
+ 	0;;
+ 
+ fun tcpcb t cb= set t.cbT=cb;;
+-
+-fun enabletcp t v= set t.enableT=v;;
+ 
+ fun tcptime =
+ 	for l=ltcp;l!=nil;tl l do let hd l-> t in
+@@ -1710,113 +1699,68 @@
  else
  {
  var page_a="<!DOCTYPE html>
@@ -83,6 +123,18 @@
 -<label for=\"e\">Proxy port</label><input name=\"e\" id=\"e\" value=\""::"<PROXYPORT>"::"\"/>
 -<p class=\"info\">Violet account (set by the platform)<br/>
 -Login: <code>"::"<LOGIN>"::"</code> &#183; Password: <code>"::"<PWD>"::"</code></p>
+-</details>
+-</div>
+-<button name=\"z\" value=\"1\">Save and start</button>
+-</form>
+-<p class=\"foot\"><a href=\"u.htm\">update the firmware</a> &#183; <a href=\"d.htm\">reboot</a><br/>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>
+-</body></html>"::nil;;
+-
+-var page_done=
+-"<!DOCTYPE html>
+-<html lang=\"en\"><head>
+-<meta charset=\"utf-8\"/>
+-<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>
 +<label>Key (leave empty to keep the current one)<input name=n autocapitalize=off autocorrect=off></label>
 +<label>Server<input name=a value=\""::"<SERVER>"::"\" autocapitalize=off autocorrect=off></label>
 +<details><summary>Advanced: WEP authentication, static IP, proxy</summary>
@@ -96,12 +148,7 @@
 +<label>Proxy IP<input name=d value="::"<PROXYIP>"::"></label>
 +<label>Proxy port<input name=e value="::"<PROXYPORT>"::"></label>
 +<p>Violet account (set by the platform): login <code>"::"<LOGIN>"::"</code>, password <code>"::"<PWD>"::"</code></p>
- </details>
--</div>
--<button name=\"z\" value=\"1\">Save and start</button>
--</form>
--<p class=\"foot\"><a href=\"u.htm\">update the firmware</a> &#183; <a href=\"d.htm\">reboot</a><br/>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>
--</body></html>"::nil;;
++</details>
 +<fieldset><legend>Keys</legend>
 +<label>Server key pin (64 hex)<input name=x placeholder="::"<KEYS>"::" autocapitalize=off autocorrect=off></label>
 +<label>Program key (130 hex)<input name=y autocapitalize=off autocorrect=off></label>
@@ -110,12 +157,7 @@
 +<button name=z value=1>Save and start</button>
 +</form>
 +<p><a href=u.htm>Update the firmware</a> &#183; <a href=d.htm>Reboot</a><br>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>"::nil;;
- 
--var page_done=
--"<!DOCTYPE html>
--<html lang=\"en\"><head>
--<meta charset=\"utf-8\"/>
--<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>
++
 +var page_done="<!DOCTYPE html>
 +<meta name=viewport content=\"width=device-width,initial-scale=1\">
  <title>Nabaztag setup</title>
@@ -175,7 +217,7 @@
  }
  
  fun filterweb val=
-@@ -1900,14 +1853,10 @@
+@@ -1900,14 +1844,10 @@
  			["<ENC-WEP>" if crypt==IEEE80211_CRYPT_WEP then "checked"]::
  			["<ENC-WPA>" if crypt==IEEE80211_CRYPT_WPA then "checked"]::
        ["<ENC-WPA2>" if crypt==IEEE80211_CRYPT_WPA2 then "checked"]::
@@ -191,15 +233,16 @@
  
  			nil
  		page_a
-@@ -1926,8 +1875,16 @@
+@@ -1925,9 +1865,17 @@
+ fun useparammac val=
  	let strreplace val ":" "" -> val in
  	listtostr _useparammac val 0 12;;
- 
++
 +var keyx;;
 +var keyy;;
 +var keyq;;
 +var keybad;;
-+
+ 
  fun useparam v val=
 -	if v=='a' then confSetstr CONF_SERVERURL val 40
 +	if v=='x' then (set keyx=val; nil)
@@ -209,7 +252,7 @@
  	else if v=='c' then confSet CONF_PROXYENABLE useparamcheck val 1
  	else if v=='d' then confSet CONF_PROXYIP useparamip val 4
  	else if v=='e' then confSet CONF_PROXYPORT atoibin2 val 2
-@@ -1985,6 +1942,17 @@
+@@ -1985,6 +1933,17 @@
  		for l=args;l!=nil;tl l do let hd l->[n v] in
  			(useparam n v;Iecho n; Secho ":";Secho v;Secholn "<");
  		if args!=nil then confSave;
@@ -227,7 +270,7 @@
  		let confGetWifissid -> ssid in
  		let confGetWificrypt-> crypt in
  		let confGetWifikey0 -> key in
-@@ -2061,7 +2029,7 @@
+@@ -2061,7 +2020,7 @@
  	(
  		Secho "page : "; Iecholn page;
  		updateconf args;
@@ -236,7 +279,17 @@
  		else if page==2 then httpflash req
  		else if page==3 then (reboot 0x0407FE58 0x13fb6754;nil)
  		else if page==4 then httpupgrade
-@@ -2235,169 +2203,6 @@
+@@ -2210,9 +2169,6 @@
+ fun httpabort httpreq=
+ 	closetcp httpreq.cnxH;;	// on ferme la socket de la requête
+ 
+-fun httpenable httpreq v=
+-	enabletcp httpreq.cnxH v;;
+-
+ fun httpstate httpreq = httpreq.stateH;;
+ 
+ fun httpstart httpreq = httpreq.startH;;
+@@ -2235,171 +2191,8 @@
  	else strsub res i+strlen http_sep strlen res;;
  
  //-------------------
@@ -387,7 +440,7 @@
 -	set wav_lasttime=nil;
 -	set wav_lastnet=time_ms;
 -	set wav_http=httprequest "GET" url nil #_wavcbhttp HTTP_STREAM;;
--
+ 
 -fun wavtime =
 -	if wav_http!=nil && wav_state==WAV_RUN && /*wav_fifo==nil &&*/ (time_ms-wav_lastnet>WAV_NET_TIMEOUT) then
 -	(
@@ -404,9 +457,20 @@
 -*/
 -}
  
+-
+ //-------------------
  
  //-------------------
-@@ -2746,327 +2551,48 @@
+@@ -2662,8 +2455,6 @@
+ 
+ fun wifiReady= match wifi with (stationW -> 1)|(_ -> 0);;
+ 
+-fun wifiConnected= match wifi with (stationW -> 1)|(_ -> 0);;
+-
+ ifdef BOOT 
+ {
+ const BOOT_HTTPTIMEOUT=10;;
+@@ -2746,327 +2537,48 @@
  
  }
  
@@ -455,31 +519,31 @@
 -	);;
  
 -fun liststrlen l r=	if l==nil then r else liststrlen tl l r+strlen hd l;;
--
++var start;;
+ 
 -fun mkriff ldata=
 -	Secho "mkriff len=";
 -	let Iecholn liststrlen ldata 0 -> len in
 -	(strcatlist "RIFF"::(itobin4 len+52)::"WAVEfmt \$14\0\0\0\$11\0\1\0\$40\$1f\0\0\$d7\$0f\0\0\0\1\4\0\2\0\$f9\01"::
 -	"fact\4\0\0\0"::(itobin4 (len>>8)*505)::"data"::(itobin4 len)::nil)::ldata;;
--
+ 
 -fun recstart =
 -	recStop;
 -	Secholn "record";
 -	set recording=1;
 -	set lrec=nil;
 -	recStart 8000 1024*60 #cbrec;;
--
+ 
 -fun recstop =
 -	set recording=0;
 -	recStop;;
--
+ 
 -fun recriff =
 -	let mkriff rev lrec nil -> res in
 -	(
 -		set lrec=nil;
 -		res
 -	);;
-+var start;;
  
 -}
  
@@ -543,7 +607,7 @@
 -	else if q==1 then 255-tab_osc.(127-x)
 -	else if q==2 then 255-tab_osc.(x-128)
 -	else tab_osc.(255-x);;
- 
+-
 -fun mksample len half=
 -	let strnew len*2 -> s in
 -	(
@@ -558,7 +622,7 @@
 -		);
 -		s
 -	);;
- 
+-
 -fun _wavtestcb i=
 -	if fifotest==nil then
 -	(
@@ -570,9 +634,9 @@
 -	set fifoind=fifoind+playFeed hd fifotest fifoind nil;
 -	if fifoind>=strlen hd fifotest then set fifotest=tl fifotest;
 -	0;;
- 
+-
 -const TESTDELAY=7000;;
- 
+-
  fun loop=
  	if !master then
  	(
