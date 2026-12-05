@@ -99,15 +99,16 @@
  </details>
 -</div>
 -<button name=\"z\" value=\"1\">Save and start</button>
+-</form>
+-<p class=\"foot\"><a href=\"u.htm\">update the firmware</a> &#183; <a href=\"d.htm\">reboot</a><br/>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>
+-</body></html>"::nil;;
 +<fieldset><legend>Keys</legend>
 +<label>Server key pin (64 hex)<input name=x placeholder="::"<KEYS>"::" autocapitalize=off autocorrect=off></label>
 +<label>Program key (130 hex)<input name=y autocapitalize=off autocorrect=off></label>
 +<label><input type=checkbox name=q value=1> Forget the server's keys and the rabbit's own key</label>
 +</fieldset>
 +<button name=z value=1>Save and start</button>
- </form>
--<p class=\"foot\"><a href=\"u.htm\">update the firmware</a> &#183; <a href=\"d.htm\">reboot</a><br/>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>
--</body></html>"::nil;;
++</form>
 +<p><a href=u.htm>Update the firmware</a> &#183; <a href=d.htm>Reboot</a><br>firmware "::"<FIRMWARE>"::" &#183; build "::"<BUILD>"::"</p>"::nil;;
  
 -var page_done=
@@ -190,16 +191,15 @@
  
  			nil
  		page_a
-@@ -1925,9 +1874,17 @@
- fun useparammac val=
+@@ -1926,8 +1875,16 @@
  	let strreplace val ":" "" -> val in
  	listtostr _useparammac val 0 12;;
-+
+ 
 +var keyx;;
 +var keyy;;
 +var keyq;;
 +var keybad;;
- 
++
  fun useparam v val=
 -	if v=='a' then confSetstr CONF_SERVERURL val 40
 +	if v=='x' then (set keyx=val; nil)
@@ -209,20 +209,25 @@
  	else if v=='c' then confSet CONF_PROXYENABLE useparamcheck val 1
  	else if v=='d' then confSet CONF_PROXYIP useparamip val 4
  	else if v=='e' then confSet CONF_PROXYPORT atoibin2 val 2
-@@ -1985,6 +1942,12 @@
+@@ -1985,6 +1942,17 @@
  		for l=args;l!=nil;tl l do let hd l->[n v] in
  			(useparam n v;Iecho n; Secho ":";Secho v;Secholn "<");
  		if args!=nil then confSave;
 +		// lapin: the keys, from this page only (the firmware refuses
 +		// them from a downloaded program); a key that does not read
-+		// shows the error page.
++		// shows the error page. Only what this request carries: the
++		// box ticked forgets, a pin or key typed sets; absent or empty,
++		// the keys stay (strlen of nil is nil, and nil is true).
 +		set keybad=(if keyq!=nil then keysSet nil nil
-+			else if (strlen keyx)||(strlen keyy) then keysSet keyx keyy
++			else if (keyx!=nil && 0<strlen keyx)||(keyy!=nil && 0<strlen keyy) then keysSet keyx keyy
 +			else 0)<0;
++		set keyx=nil;
++		set keyy=nil;
++		set keyq=nil;
  		let confGetWifissid -> ssid in
  		let confGetWificrypt-> crypt in
  		let confGetWifikey0 -> key in
-@@ -2061,7 +2024,7 @@
+@@ -2061,7 +2029,7 @@
  	(
  		Secho "page : "; Iecholn page;
  		updateconf args;
@@ -231,7 +236,7 @@
  		else if page==2 then httpflash req
  		else if page==3 then (reboot 0x0407FE58 0x13fb6754;nil)
  		else if page==4 then httpupgrade
-@@ -2235,171 +2198,8 @@
+@@ -2235,169 +2203,6 @@
  	else strsub res i+strlen http_sep strlen res;;
  
  //-------------------
@@ -313,12 +318,12 @@
 -		)
 -	);
 -	0;;
- 
+-
 -fun _wavstartnow =
 -	set wav_index=0;
 -	set wav_buffering=1;
 -	playStart 1024 #_wavcb;;
- 
+-
 -fun wavstartlocal l=
 -	wavstop;
 -	set wav_fifo=conc l (wavgetzeros)::nil;
@@ -398,12 +403,10 @@
 -	0;;
 -*/
 -}
--
--
- //-------------------
+ 
  
  //-------------------
-@@ -2746,327 +2546,48 @@
+@@ -2746,327 +2551,48 @@
  
  }
  

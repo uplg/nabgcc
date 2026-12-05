@@ -26,7 +26,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 /// of what was packed.
 static BOOT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.upkr"));
 const BOOT_CRC: u32 = include!(concat!(env!("OUT_DIR"), "/boot_crc.rs"));
-const BOOT_LEN: usize = 22619;
+const BOOT_LEN: usize = 22658;
 
 // NOLOAD sections, all of them (common.x): the initialisers below are
 // what Rust is told; on the board each holds what the RAM held at
