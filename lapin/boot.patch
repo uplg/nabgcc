@@ -18,7 +18,7 @@
 +<input name=\"x\" id=\"x\" placeholder=\""::"<KEYS>"::"\" autocapitalize=\"off\"/>
 +<label for=\"y\">Program key (130 hex)</label>
 +<input name=\"y\" id=\"y\" autocapitalize=\"off\"/>
-+<fieldset><label><input type=\"checkbox\" name=\"q\" value=\"1\"/> Forget the server's keys</label></fieldset>
++<fieldset><label><input type=\"checkbox\" name=\"q\" value=\"1\"/> Forget the server's keys and the rabbit's own key</label></fieldset>
 +</div>
  <button name=\"z\" value=\"1\">Save and start</button>
  </form>
