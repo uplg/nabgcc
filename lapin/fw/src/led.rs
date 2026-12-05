@@ -75,8 +75,7 @@ pub fn init() {
 
 /// Set one led to a colour given as 0xRRGGBB.
 pub fn set(led: usize, colour: u32) {
-    let rgb =
-        [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8].map(current);
+    let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8].map(current);
     irq::free(|| {
         let mut all = SETTINGS.0.get();
         all[led % 5] = rgb;
