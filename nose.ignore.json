@@ -399,6 +399,11 @@
       "family_id": "17416d5455329f65",
       "reason": "Each Wycheproof test reads its vectors' fields the same way before testing a different primitive: two lines alike.",
       "owner": "lapin"
+    },
+    {
+      "family_id": "8414169adb6301fb",
+      "reason": "MD5's table of constants behind its function and the leds' current summed from its steps: two small functions over a table, one closing line alike, nothing to share.",
+      "owner": "lapin"
     }
   ]
 }
