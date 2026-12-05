@@ -638,3 +638,15 @@ cargo nextest run --release --test tls --test keys --test lapin
 - **Real hardware.** Two rabbits run it since 2026-12-05, both with
   their line in TLS (see "Status"). No timing, no entropy and no
   fault has been measured on them yet.
+
+## Signature
+
+This page is signed by its author, Léonard Cherouvrier (OpenPGP key
+`C0DE 1036 FEB1 BD1F CF6B  0192 134F 9304 E633 4F65`, published at
+[synthe.se](https://synthe.se/.well-known/security.txt)), in
+`lapin-tls-audit.md.asc` beside it:
+
+    gpg --verify docs/lapin-tls-audit.md.asc docs/lapin-tls-audit.md
+
+The signature says who wrote this page and that it has not changed
+since. It is not an audit, and the page is signed again when it changes.

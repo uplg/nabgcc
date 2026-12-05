@@ -51,9 +51,10 @@ What it taught, now in the procedure:
   elements since (`lapin/core/src/wifi.rs`, RSN overriding), and the
   card then said `link=wpa3 sel=1 held=1`: the first WPA3 link on a
   real stick, the frames protected by the firmware itself. Still to be
-  told by a rabbit: the rescue network and both gestures, the console's
-  lines, and the update page (since done once from Violet's
-  firmware, below).
+  told by a rabbit: the rescue core's two gestures and the console's
+  lines. Told since: the update page (once from Violet's firmware,
+  below) and the rescue network (a rabbit unplugged in the middle of an
+  update came back through it).
 
 ## Done once: the second rabbit, 2026-12-05
 
