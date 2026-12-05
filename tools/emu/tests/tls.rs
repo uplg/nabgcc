@@ -27,13 +27,15 @@ use sha2::{Digest, Sha256};
 const PROBE: &[u8] = include_bytes!("tls/probe.bc");
 
 /// lapin's keys block (`lapin/core/src/trust.rs`): "LKY1", generation,
-/// two pins, no program key, the first four bytes of its SHA-256.
+/// two pins, no program key, sequence number 0, the first four bytes of
+/// its SHA-256.
 fn keys_block(pins: [[u8; 32]; 2]) -> Vec<u8> {
     let mut b = b"LKY1".to_vec();
     b.extend(0u32.to_le_bytes());
     b.extend(pins[0]);
     b.extend(pins[1]);
     b.extend([0; 64]);
+    b.extend(0u32.to_le_bytes());
     let check = Sha256::digest(&b);
     b.extend(&check[..4]);
     b

@@ -102,16 +102,23 @@ fi
 # 20 KB, then the application with its header's length and CRC filled
 # in. lapin-full.bin is what gets flashed, or sent over the air: an
 # update that brings the same rescue core rewrites the application alone.
+# A signed image carries a trailer of 72 bytes (its sequence number, r,
+# s and "LFWR": ../docs/lapin-natives.md), and flashFirmware, like
+# garenne, takes nothing past the settings sector at 0x1F000 with it:
+# an image may take 124 KB less those 72 bytes.
+ceiling=$((124 * 1024 - 72))
 for app in lapin bench selftest; do
     arm-none-eabi-objcopy -O binary "$out/$app" "../target/$app.bin"
-    python3 - "../rescue/core.bin" "../target/$app.bin" "../target/$app-full.bin" <<'PY'
+    python3 - "../rescue/core.bin" "../target/$app.bin" "../target/$app-full.bin" "$ceiling" <<'PY'
 import struct, sys, zlib
 core = open(sys.argv[1], 'rb').read()
 app = bytearray(open(sys.argv[2], 'rb').read())
+ceiling = int(sys.argv[4])
 if struct.unpack_from('<I', app, 0)[0] != 0x4150414C:
     sys.exit(f"{sys.argv[2]}: no application header")
-if len(core) + len(app) > 124 * 1024:
-    sys.exit(f"{sys.argv[2]}: {len(app)} bytes do not fit after the rescue core")
+if len(core) + len(app) > ceiling:
+    sys.exit(f"{sys.argv[2]}: {len(core) + len(app)} bytes with the rescue core, over the "
+             f"{ceiling} that leave a signed image's 72-byte trailer below the settings at 0x1F000")
 struct.pack_into('<I', app, 4, len(app))
 struct.pack_into('<I', app, 8, zlib.crc32(bytes(app[12:])) & 0xFFFFFFFF)
 open(sys.argv[2], 'wb').write(app)
@@ -139,5 +146,5 @@ done
 # r3 is handed the rescue core alone and the core writes the rest
 # (src/boot.rs, image_in_ram).
 full=$(($(wc -c < ../target/lapin-full.bin)))
-echo "lapin-full.bin: $full bytes of the $((124 * 1024)) below the settings, $((124 * 1024 - full)) free"
+echo "lapin-full.bin: $full bytes of the $ceiling a signed image leaves below the settings, $((ceiling - full)) free"
 echo "rescue core: $rescue_len bytes of its $((20 * 1024 - 8)) (as built from these sources)"

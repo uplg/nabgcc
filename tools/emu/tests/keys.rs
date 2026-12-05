@@ -38,23 +38,39 @@ fn program_key(k: &SigningKey) -> [u8; 64] {
         .unwrap()
 }
 
-/// `body` with its trailer: r, s, the mark, over SHA-256(body ‖ mark).
-fn signed(k: &SigningKey, body: &[u8], mark: &[u8; 4]) -> Vec<u8> {
-    let digest = Sha256::digest([body, mark].concat());
+/// `body` with its trailer: its sequence number `seq` (big-endian), r,
+/// s, the mark, over SHA-256(body ‖ seq ‖ mark).
+fn signed_at(k: &SigningKey, body: &[u8], seq: u32, mark: &[u8; 4]) -> Vec<u8> {
+    let body = [body, &seq.to_be_bytes()].concat();
+    let digest = Sha256::digest([&body[..], mark].concat());
     let sig: p256::ecdsa::Signature = k.sign_prehash(&digest).unwrap();
-    [body, &sig.to_bytes()[..], mark].concat()
+    [&body[..], &sig.to_bytes()[..], mark].concat()
 }
 
-/// lapin's keys block: no pins, `key` as the program key.
-fn block(key: &[u8; 64]) -> Vec<u8> {
+/// The same at sequence number 0.
+fn signed(k: &SigningKey, body: &[u8], mark: &[u8; 4]) -> Vec<u8> {
+    signed_at(k, body, 0, mark)
+}
+
+/// lapin's keys block (`lapin/core/src/trust.rs`): no pins, `key` as
+/// the program key, `seq` the highest sequence number taken.
+fn block_at(key: &[u8; 64], seq: u32) -> Vec<u8> {
     let mut b = b"LKY1".to_vec();
     b.extend(0u32.to_le_bytes());
     b.extend([0; 64]);
     b.extend(key);
+    b.extend(seq.to_le_bytes());
     let check = Sha256::digest(&b);
     b.extend(&check[..4]);
     b
 }
+
+fn block(key: &[u8; 64]) -> Vec<u8> {
+    block_at(key, 0)
+}
+
+/// The length of that block.
+const BLOCK: usize = 144;
 
 fn settings(m: &Machine) -> &[u8] {
     let at = nabemu::config::OFFSET;
@@ -153,7 +169,7 @@ fn a_downloaded_program_cannot_set_or_erase_the_keys() {
     let mut m = rabbit(&image, Some(&block(&key)), &program);
     assert!(ran(&mut m, 0x7777));
     assert!(m.console().contains("-2\r\n"), "keysSet from a program: -2");
-    assert_eq!(settings(&m)[KEYS_AT..KEYS_AT + 140], block(&key)[..]);
+    assert_eq!(settings(&m)[KEYS_AT..KEYS_AT + BLOCK], block(&key)[..]);
     // The rest of what `save` wrote is written.
     assert!(settings(&m)[0xC80..KEYS_AT].iter().all(|b| *b == b'Z'));
 }
@@ -213,7 +229,7 @@ fn the_setup_page_sets_and_forgets_the_keys() {
         settings(m)[KEYS_AT] == 0xFF
     });
     assert!(
-        settings(&m)[KEYS_AT..KEYS_AT + 140]
+        settings(&m)[KEYS_AT..KEYS_AT + BLOCK]
             .iter()
             .all(|b| *b == 0xFF)
     );

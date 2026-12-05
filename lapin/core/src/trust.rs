@@ -5,13 +5,16 @@
 //!   current one and the next one during a rotation;
 //! - a program key, P-256, which signs the programs (`bc.jsp`) and the
 //!   firmware images the rabbit takes;
-//! - a generation, which a signed rotation must raise.
+//! - a generation, which a signed rotation must raise;
+//! - the highest sequence number of the signed programs and images
+//!   taken: one below it is an old body replayed, and refused.
 //!
 //! They live in the settings sector at [`AT`], [`LEN`] bytes of the 256
 //! reserved there: "LKY1", the generation, the two pins, the key (x then
-//! y), the first four bytes of the SHA-256 of all that (a check of the
-//! flash, not of an attacker: whoever can write here can compute it). An erased block (no "LKY1") is a rabbit
-//! given nothing: it takes unsigned programs, as before. A block that
+//! y), the sequence number, the first four bytes of the SHA-256 of all
+//! that (a check of the flash, not of an attacker: whoever can write
+//! here can compute it). An erased block (no "LKY1") is a rabbit given
+//! nothing: it takes unsigned programs, as before. A block that
 //! says "LKY1" and whose check does not hold is broken, and a broken
 //! block trusts nothing: no program, signed or not, is taken until the
 //! setup page (reached with the button) writes it again.
@@ -22,7 +25,7 @@ use lapin_p256::{Point, Verify};
 /// Where the block is in the settings sector, and its length; 256 bytes
 /// are reserved, up to garenne's key at 0xE00.
 pub const AT: usize = 0xD00;
-pub const LEN: usize = 4 + 4 + 64 + 64 + 4;
+pub const LEN: usize = 4 + 4 + 64 + 64 + 4 + 4;
 pub const RESERVED: usize = 0x100;
 const MAGIC: &[u8; 4] = b"LKY1";
 
@@ -31,8 +34,8 @@ const MAGIC: &[u8; 4] = b"LKY1";
 /// never taken for the other.
 pub const PROGRAM: &[u8; 4] = b"LPRG";
 pub const FIRMWARE: &[u8; 4] = b"LFWR";
-/// r, s, the mark.
-pub const TRAILER: usize = 64 + 4;
+/// The sequence number (big-endian), r, s, the mark.
+pub const TRAILER: usize = 4 + 64 + 4;
 
 /// What the rabbit holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,9 @@ pub struct Keys {
     pub pins: [[u8; 32]; 2],
     /// Zeros: none (programs are not checked).
     pub program: [u8; 64],
+    /// The highest sequence number of a signed program or image taken
+    /// under `program`.
+    pub seq: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +70,7 @@ pub fn read(block: &[u8]) -> Stored {
         generation: u32::from_le_bytes(block[4..8].try_into().unwrap()),
         pins: [[0; 32]; 2],
         program: [0; 64],
+        seq: u32::from_le_bytes(block[136..140].try_into().unwrap()),
     };
     keys.pins[0].copy_from_slice(&block[8..40]);
     keys.pins[1].copy_from_slice(&block[40..72]);
@@ -78,6 +85,7 @@ pub fn write(keys: &Keys) -> [u8; LEN] {
     b[8..40].copy_from_slice(&keys.pins[0]);
     b[40..72].copy_from_slice(&keys.pins[1]);
     b[72..136].copy_from_slice(&keys.program);
+    b[136..140].copy_from_slice(&keys.seq.to_le_bytes());
     let check = sha256(&[&b[..LEN - 4]]);
     b[LEN - 4..].copy_from_slice(&check[..4]);
     b
@@ -144,21 +152,24 @@ pub fn verify(
     }
 }
 
-/// A signed program or image: `body`, r, s, then `mark` ([`PROGRAM`] or
-/// [`FIRMWARE`]), signed by `key` over SHA-256(body || mark). The body's
-/// length if the signature holds.
+/// A signed program or image: `body`, its sequence number (4 bytes,
+/// big-endian), r, s, then `mark` ([`PROGRAM`] or [`FIRMWARE`]), signed
+/// by `key` over SHA-256(body || seq || mark). The body's length and
+/// the sequence number if the signature holds; whether that number is
+/// high enough is the caller's to say.
 pub fn check(
     data: &[u8],
     key: &[u8; 64],
     mark: &[u8; 4],
     between: &mut dyn FnMut(),
-) -> Option<usize> {
+) -> Option<(usize, u32)> {
     let body = data.len().checked_sub(TRAILER)?;
     if data[data.len() - 4..] != *mark {
         return None;
     }
-    let digest = sha256(&[&data[..body], mark]);
-    verify(key, &digest, &data[body..body + 64], between).then_some(body)
+    let seq = u32::from_be_bytes(data[body..body + 4].try_into().unwrap());
+    let digest = sha256(&[&data[..body + 4], mark]);
+    verify(key, &digest, &data[body + 4..body + 68], between).then_some((body, seq))
 }
 
 /// The statement of a rotation, signed by the program key the rabbit
@@ -169,7 +180,9 @@ pub const STATEMENT: usize = 4 + 4 + 64 + 64;
 /// What a rotation leaves the rabbit holding, if `statement` and its
 /// `signature` (r then s, over SHA-256 of the statement) hold under the
 /// program key of `now`, raise its generation, and name a program key
-/// that is a point of the curve.
+/// that is a point of the curve. The sequence number stays with the
+/// key: kept if the statement names the same one, 0 for a new key,
+/// whose server counts afresh (the old key's bodies no longer verify).
 pub fn rotate(
     now: &Keys,
     statement: &[u8],
@@ -187,10 +200,14 @@ pub fn rotate(
         generation,
         pins: [[0; 32]; 2],
         program: [0; 64],
+        seq: 0,
     };
     next.pins[0].copy_from_slice(&statement[8..40]);
     next.pins[1].copy_from_slice(&statement[40..72]);
     next.program.copy_from_slice(&statement[72..136]);
+    if next.program == now.program {
+        next.seq = now.seq;
+    }
     Point::from_bytes(&next.program)?;
     verify(&now.program, &sha256(&[statement]), signature, between).then_some(next)
 }
@@ -206,8 +223,10 @@ mod tests {
             generation: 3,
             pins: [[1; 32], [0; 32]],
             program: [2; 64],
+            seq: 0x0102_0304,
         };
         let mut b = write(&keys);
+        assert_eq!(b[136..140], [4, 3, 2, 1]);
         assert_eq!(read(&b), Stored::Keys(keys));
         assert_eq!(read(&[0xFF; LEN]), Stored::Nothing);
         b[100] ^= 1;

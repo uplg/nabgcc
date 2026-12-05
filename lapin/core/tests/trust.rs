@@ -33,11 +33,13 @@ impl Signer {
             .to_vec()
     }
 
-    /// `body`, signed as a server appends it: r, s, the mark.
-    fn seal(&self, body: &[u8], mark: &[u8; 4]) -> Vec<u8> {
-        let mut signed = body.to_vec();
-        signed.extend_from_slice(mark);
+    /// `body`, signed as a server appends it: the sequence number, r,
+    /// s, the mark.
+    fn seal(&self, body: &[u8], seq: u32, mark: &[u8; 4]) -> Vec<u8> {
         let mut out = body.to_vec();
+        out.extend(seq.to_be_bytes());
+        let mut signed = out.clone();
+        signed.extend_from_slice(mark);
         out.extend(self.sign(&signed));
         out.extend_from_slice(mark);
         out
@@ -49,11 +51,11 @@ fn a_signed_program_is_taken_and_anything_else_refused() {
     let server = Signer::new();
     let key = server.key();
     let program = b"a bytecode, as clapier serves it".to_vec();
-    let signed = server.seal(&program, trust::PROGRAM);
+    let signed = server.seal(&program, 0x0102_0304, trust::PROGRAM);
     let mut steps = 0;
     assert_eq!(
         trust::check(&signed, &key, trust::PROGRAM, &mut || steps += 1),
-        Some(program.len())
+        Some((program.len(), 0x0102_0304))
     );
     // Fed between steps of twelve units: the inversion's six, then two
     // multiplications of 78 units, seven steps each, the last of all
@@ -71,8 +73,9 @@ fn a_signed_program_is_taken_and_anything_else_refused() {
         trust::check(&relabelled, &key, trust::FIRMWARE, &mut || {}),
         None
     );
-    // A byte changed anywhere.
-    for i in [0, program.len() - 1, program.len() + 3, program.len() + 40] {
+    // A byte changed anywhere: the body, the sequence number, r, s.
+    let n = program.len();
+    for i in [0, n - 1, n, n + 3, n + 4, n + 40, n + 70] {
         let mut bad = signed.clone();
         bad[i] ^= 1;
         assert_eq!(
@@ -95,10 +98,10 @@ fn a_signed_program_is_taken_and_anything_else_refused() {
         None
     );
     // An empty program, signed, is a program of nothing.
-    let empty = server.seal(b"", trust::PROGRAM);
+    let empty = server.seal(b"", 7, trust::PROGRAM);
     assert_eq!(
         trust::check(&empty, &key, trust::PROGRAM, &mut || {}),
-        Some(0)
+        Some((0, 7))
     );
 }
 
@@ -118,12 +121,19 @@ fn a_rotation_signed_by_the_key_held() {
         generation: 1,
         pins: [[1; 32], [0; 32]],
         program: old.key(),
+        seq: 40,
     };
     let st = statement(2, [[2; 32], [3; 32]], &new.key());
     let next = trust::rotate(&now, &st, &old.sign(&st), &mut || {}).unwrap();
     assert_eq!(next.generation, 2);
     assert_eq!(next.pins, [[2; 32], [3; 32]]);
     assert_eq!(next.program, new.key());
+    // A new key: its server counts its sequence afresh.
+    assert_eq!(next.seq, 0);
+    // The same key, new pins: the sequence number stays.
+    let pins_only = statement(3, [[4; 32], [0; 32]], &old.key());
+    let kept = trust::rotate(&now, &pins_only, &old.sign(&pins_only), &mut || {}).unwrap();
+    assert_eq!((kept.generation, kept.pins[0], kept.seq), (3, [4; 32], 40));
     // Signed by the new key, not the one held.
     assert_eq!(trust::rotate(&now, &st, &new.sign(&st), &mut || {}), None);
     // Replayed: the generation does not rise.
