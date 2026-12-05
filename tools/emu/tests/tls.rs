@@ -26,19 +26,9 @@ use sha2::{Digest, Sha256};
 
 const PROBE: &[u8] = include_bytes!("tls/probe.bc");
 
-/// lapin's keys block (`lapin/core/src/trust.rs`): "LKY1", generation,
-/// two pins, no program key, sequence number 0, the first four bytes of
-/// its SHA-256.
+/// lapin's keys block pinning `pins`, no program key.
 fn keys_block(pins: [[u8; 32]; 2]) -> Vec<u8> {
-    let mut b = b"LKY1".to_vec();
-    b.extend(0u32.to_le_bytes());
-    b.extend(pins[0]);
-    b.extend(pins[1]);
-    b.extend([0; 64]);
-    b.extend(0u32.to_le_bytes());
-    let check = Sha256::digest(&b);
-    b.extend(&check[..4]);
-    b
+    common::keys::block(0, pins, &[0; 64], 0)
 }
 
 struct Identity {
@@ -369,6 +359,29 @@ fn a_stream_over_tls_keeps_the_sound_playing() {
     assert_eq!(r.gaps, [], "the sound stopped while the stream came");
     // A 32 kb/s MP3 needs 4 KB a second.
     assert!(rate > 8000.0, "{rate} bytes a second");
+}
+
+/// The server switched to the key a rotation announced: the rabbit,
+/// pinning it as the next one, opens the connection, makes that pin
+/// the current one and forgets the old.
+#[test]
+fn a_connection_opened_with_the_next_pin_makes_it_current() {
+    let Some(image) = lapin() else { return };
+    let (old, next) = (identity("old"), identity("next"));
+    let mut m = rabbit(&image, [old.pin, next.pin]);
+    let mut server = rustls_server(&next, &[&rustls::version::TLS13]);
+    opens(&mut m, &mut server, "lapin hears rustls");
+    let at = nabemu::config::OFFSET + 0xD00;
+    let promoted = keys_block([next.pin, [0; 32]]);
+    common::until(&mut m, 5_000, "the next pin made current", |m| {
+        m.soc.flash[at..at + promoted.len()] == promoted[..]
+    });
+    assert!(m.console().contains("lapin: next pin now current"));
+    // Opened with the current pin, nothing is written.
+    let mut m = rabbit(&image, [next.pin, old.pin]);
+    let mut server = rustls_server(&next, &[&rustls::version::TLS13]);
+    opens(&mut m, &mut server, "lapin hears rustls");
+    assert_eq!(m.soc.flash_sector_erases[31], 0, "the settings rewritten");
 }
 
 #[test]
