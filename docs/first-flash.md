@@ -12,7 +12,9 @@ flash's typical timings (the old firmware writes it all) and with the
 manual's slowest (it is bitten past the rescue core, which finishes
 from the external RAM), from RedoXyde's nabgcc of 2018 as from the C
 firmware of this repository (`tools/emu/tests/update_page.rs`).
-Violet's own firmware has not been tried: no image of it is here.
+From Violet's own firmware it was done once on a real rabbit (below,
+2026-12-05); the emulator runs it with Violet's boot bytecode 0.0.0.12
+when that image is in `artifacts/`.
 
 **Over the air**, from the C firmware (r3) the rabbit runs, as any update
 clapier sends: no JTAG anywhere. Garenne has the C firmware write the
@@ -50,8 +52,19 @@ What it taught, now in the procedure:
   card then said `link=wpa3 sel=1 held=1`: the first WPA3 link on a
   real stick, the frames protected by the firmware itself. Still to be
   told by a rabbit: the rescue network and both gestures, the console's
-  lines, the update page on a real rabbit, and from Violet's own
-  firmware at all.
+  lines, and the update page (since done once from Violet's
+  firmware, below).
+
+## Done once: the second rabbit, 2026-12-05
+
+It came with Violet's factory firmware, boot bytecode 0.0.0.10 (older
+than the 0.0.0.12 the emulator's tests use). Its update page
+(`/u.htm`), opened in Firefox on an Android phone, was sent lapin 0.1's
+`.sim`; the rabbit restarted by itself in about 40 seconds, and no
+`Nabaztag-secours` network appeared. It now answers
+`LAPN lapin0.1 up=1 link=wpa3 ... held=1` on its home network. Whether
+the old firmware wrote the whole image or the rescue core finished it
+from the external RAM is not known.
 
 ## What is settled in the emulator
 

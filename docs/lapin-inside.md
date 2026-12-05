@@ -231,8 +231,9 @@ counts no failed start even if the RAM kept the counting words, a
 watchdog restart counts even if they were lost (a "start afresh" is now a word of its own, not a
 cleared one).
 
-**The review.** Three independent reviews (station and crypto, the
-machine against the C, the firmware and rescue core) found about forty
+**The review.** Three reviews by this project's own AI agents, not
+independent of it (station and crypto, the machine against the C, the
+firmware and rescue core), found about forty
 problems, fixed with a test each: among them a WPA3 link that never
 noticed its access point had forgotten it (SA Query now), no replay
 check on frames the stick decrypts, a transition network forced down
