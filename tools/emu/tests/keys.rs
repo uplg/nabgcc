@@ -8,7 +8,8 @@
 //! The sequence number a signed body carries: one below the highest
 //! taken is refused, the same taken with nothing written, a higher one
 //! written down. Firmware images signed or refused over the air as
-//! garenne hands them. A signed rotation of the keys, replayed or badly signed. The
+//! garenne hands them, and taken unsigned from the setup page's update
+//! form. A signed rotation of the keys, replayed or badly signed. The
 //! hash natives from bytecode, against the standards' vectors.
 
 mod common;
@@ -19,6 +20,7 @@ use common::{
     until, wpa2,
 };
 use nabemu::Machine;
+use nabemu::elf::encode_sim;
 use nabemu::metal::{self, FUNCTION_HEADER, OP_IECHOLN, OP_RET};
 use p256::ecdsa::SigningKey;
 
@@ -369,6 +371,68 @@ fn a_rabbit_given_no_key_takes_images_signed_or_not() {
         assert_ne!(after[keys::TRAILER - 4..], *b"LFWR", "the trailer written");
         assert_ne!(settings(&m)[KEYS_AT..KEYS_AT + 4], *b"LKY1");
     }
+}
+
+/// A rabbit holding `keys` since before its start, started with its
+/// button held, in setup mode, a phone on its network.
+fn in_setup_mode_holding(image: &[u8], keys: &[u8]) -> Machine {
+    common::in_setup_mode_with(image, |m| hold(m, keys))
+}
+
+/// The setup page leaves the keys as they are unless asked: the page
+/// loaded, the network saved without the keys' fields or with them
+/// empty (as a browser sends them). Asked to forget, then to set a pin,
+/// in one visit: the pin is set (the forget is not kept for the next
+/// request).
+#[test]
+fn the_setup_page_leaves_the_keys_unless_asked() {
+    let Some((image, _, key)) = given() else {
+        return;
+    };
+    let held = block_at(&key, 5);
+    let network = "/b.htm?w=-&k=Terrier&m=64&n=carotte-violette";
+    for query in [
+        "/".to_string(),
+        format!("{network}&z=1"),
+        format!("{network}&x=&y=&z=1"),
+    ] {
+        let mut m = in_setup_mode_holding(&image, &held);
+        let answer = page(&mut m, 60_000, |v| v.get(&query));
+        common::wait(&mut m, 2_000);
+        let keys = &settings(&m)[KEYS_AT..KEYS_AT + BLOCK];
+        assert_eq!(keys, &held[..], "{query}: {answer}");
+        assert!(!m.console().contains("lapin: keys forgotten"), "{query}");
+    }
+    let mut m = in_setup_mode_holding(&image, &held);
+    page(&mut m, 60_000, |v| v.get("/b.htm?w=-&q=1"));
+    until(&mut m, 5_000, "the keys forgotten", |m| {
+        settings(m)[KEYS_AT] == 0xFF
+    });
+    let pin = "ab".repeat(32);
+    page(&mut m, 60_000, |v| v.get(&format!("/b.htm?w=-&x={pin}")));
+    let set = keys::block(0, [[0xAB; 32], [0; 32]], &[0; 64], 0);
+    until(&mut m, 5_000, "the pin set", |m| {
+        settings(m)[KEYS_AT..KEYS_AT + BLOCK] == set[..]
+    });
+}
+
+/// From the setup page's update form (the button pressed, as for the
+/// keys themselves) an image is taken unsigned, whatever key the rabbit
+/// holds, and the number held stays as it was.
+#[test]
+fn the_update_page_takes_an_unsigned_image_whatever_the_key() {
+    let Some((image, _, key)) = given() else {
+        return;
+    };
+    let Some(other) = bench() else { return };
+    let mut m = in_setup_mode_holding(&image, &block_at(&key, 5));
+    m.visitor.as_mut().unwrap().post("/c", &encode_sim(&other));
+    until(&mut m, 300_000, "the restart", common::restarted);
+    assert_eq!(m.soc.flash[..other.len()], other[..]);
+    assert_eq!(
+        settings(&m)[KEYS_AT..KEYS_AT + BLOCK],
+        block_at(&key, 5)[..]
+    );
 }
 
 /// A rotation's statement: "LKEY", the generation (big-endian), the two
