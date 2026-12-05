@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{artifact, lapin, phone_gets_an_address, until};
+use common::{artifact, lapin, until};
 use nabemu::Machine;
 use nabemu::elf::{decode_sim, encode_sim};
 use nabemu::soc::{FLASH_ERASE_MAX_MS, FLASH_ERASE_MS};
@@ -24,12 +24,7 @@ use nabemu::soc::{FLASH_ERASE_MAX_MS, FLASH_ERASE_MS};
 /// A rabbit that runs `from`, started with its button held, a phone on
 /// its network, and its flash as slow as `erase_ms` an erase.
 fn in_setup_mode(from: &[u8], erase_ms: u64) -> Machine {
-    let mut m = common::machine(from);
-    m.soc.flash_erase_ms = erase_ms;
-    common::press(&mut m, 2000, 0);
-    common::phone_looks_for(&mut m, "Nabaztag");
-    phone_gets_an_address(&mut m);
-    m
+    common::in_setup_mode_with(from, |m| m.soc.flash_erase_ms = erase_ms)
 }
 
 /// lapin's image posted to the update page of a rabbit that runs

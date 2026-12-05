@@ -633,6 +633,29 @@ pub fn in_setup_mode(image: &[u8]) -> Machine {
     m
 }
 
+/// A board flashed with `image`, `prepare`d before it starts, started
+/// with its button held, in setup mode, and a phone on its network with
+/// an address.
+pub fn in_setup_mode_with(image: &[u8], prepare: impl FnOnce(&mut Machine)) -> Machine {
+    let mut m = machine(image);
+    prepare(&mut m);
+    press(&mut m, 2000, 0);
+    phone_looks_for(&mut m, "Nabaztag");
+    phone_gets_an_address(&mut m);
+    m
+}
+
+/// The bytecode handed an image that the firmware refused went on (it
+/// prints 4243 after `flashFirmware`): no restart, nothing written.
+pub fn refused_and_went_on(m: &mut Machine, what: &str) {
+    until(m, 60_000, "the bytecode going on", |m| {
+        m.console().contains("4243")
+    });
+    assert_eq!(m.events, [], "{what}: restarted");
+    let ops = m.soc.flash_erases + m.soc.flash_programs;
+    assert_eq!(ops, 0, "{what}: something written");
+}
+
 /// Wait for the phone to get an address from the rabbit in setup mode.
 pub fn phone_gets_an_address(m: &mut Machine) {
     until_by(m, 30_000, 20, "an address for the phone", |m| {
