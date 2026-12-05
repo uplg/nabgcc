@@ -4,7 +4,7 @@ A firmware for the Nabaztag:tag written in Rust, to replace the C one
 in this repository. It is developed against the emulator in
 `../tools/emu`: nothing goes to a real rabbit before it passes there.
 lapin 0.1 has run on a real rabbit since 2026-11-30, and on a second
-since 2026-12-05; lapin 0.2 has not run on a real rabbit yet.
+since 2026-12-05; lapin 0.2 runs on both since 2026-12-05.
 
     ./build.sh                                      # needs a nightly toolchain
     (cd ../tools/emu && cargo run --release -- ../../lapin/target/thumbv4t-none-eabi/release/lapin)
@@ -143,8 +143,12 @@ start and writes the application (`docs/first-flash.md`).
 
 ## What is left
 
-On the real rabbit (lapin 0.1), WPA3 runs (a Freebox, which keeps it
-in an RSN override element: `over=` and `sel=` in the identity card).
+On two real rabbits (lapin 0.2 since 2026-12-05), WPA3 runs (a Freebox,
+which keeps it in an RSN override element: `over=` and `sel=` in the
+identity card), and each holds its line to its server inside TLS 1.3,
+the server known by the pin its setup page was given: orders, events,
+sounds and voices pass over it for hours on end. Nothing is measured on
+them yet (`../docs/lapin-tls-audit.md`, "Status").
 
 The update page has been used once on a real rabbit, from Violet's own
 factory firmware (boot bytecode 0.0.0.10), on 2026-12-05: `/u.htm`
@@ -156,6 +160,6 @@ the rescue core finished the write from the external RAM is not known.
 The emulator covers Violet's firmware with boot bytecode 0.0.0.12, when
 its image is in `artifacts/` (`tools/emu/tests/update_page.rs`).
 
-Not yet exercised on a real rabbit: anything of lapin 0.2, the rescue
-network and its two button gestures, and the console's lines, which
-nobody has read (`../docs/first-flash.md`).
+Not yet exercised on a real rabbit: the rescue network and its two
+button gestures, and the console's lines, which nobody has read
+(`../docs/first-flash.md`).

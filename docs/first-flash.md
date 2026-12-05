@@ -87,7 +87,7 @@ Each line names the test that shows it.
    build again; `build.sh` says when the sources would build another
    core than the frozen one.
 2. **Garenne hands r3 the rescue core alone.** garenne (clapier's
-   `garenne/fw.mtl`, branch `lapin-first-flash`, not yet released)
+   `garenne/fw.mtl`, since clapier 0.5.0)
    streams the image into one string, checks it as before, and, when it
    is a lapin image ("LAPA" at 20 KB), calls `flashFirmware` twice:
    first with `strsub` of its first 20 KB, the rescue core, then with

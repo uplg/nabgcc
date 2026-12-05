@@ -27,8 +27,10 @@ a third party.
   a home network (a Freebox, WPA3), calling the community clapier
   (`clapier.synthe.se`, rustls across). The one given its server's pin
   at setup holds its line inside TLS 1.3 for hours on end, orders,
-  events, sounds and voices passing over it; the other, set up without
-  a pin, calls in plain, as "A rabbit given no keys" says. That shows
+  events, sounds and voices passing over it; the other, set up by hand
+  without a pin, called in plain, as "A rabbit given no keys" says,
+  until its setup page was given the pin a few hours later: it holds
+  its line inside TLS since. That shows
   the handshake, the pin and the records work against a real server on
   real hardware. It measures nothing: every number here is still the
   emulator's (`tools/emu`, cycle-counted ARM7TDMI at 32 MHz; see its
@@ -633,6 +635,6 @@ cargo nextest run --release --test tls --test keys --test lapin
 - **Cost.** A handshake costs about 1.9 s of computation. A record costs
   about 50 ms a KB, spread over the main loop's turns. `keysRotate`
   blocks the VM for about 1 s.
-- **Real hardware.** Two rabbits run it since 2026-12-05, one of them
-  with its line in TLS (see "Status"). No timing, no entropy and no
+- **Real hardware.** Two rabbits run it since 2026-12-05, both with
+  their line in TLS (see "Status"). No timing, no entropy and no
   fault has been measured on them yet.
