@@ -31,8 +31,9 @@ with lapin's name for its `BUILD`, and a setup page that says "WPA2 /
 WPA3" and which networks offer WPA3; `./boot.sh --check` shows that
 nothing else differs from r3's) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 123.6 KB of the 124 KB,
-rescue core included, the boot bytecode's 24.9 KB included.
+firmware's drivers and its 802.11 station. 125 556 bytes of the
+126 904 a signed image may take (124 KB less its 72-byte trailer),
+rescue core included, the boot bytecode's 22 277 bytes included.
 
 lapin 0.2 adds:
 - TLS 1.3 for the bytecode's connections, the server known by a pinned
