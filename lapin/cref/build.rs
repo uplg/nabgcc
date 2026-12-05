@@ -60,7 +60,7 @@ fn audio_without_hardware(source: &str) -> String {
 }
 
 /// `vinterp.c` without the pull that ends `OPbytecode`: the one
-/// difference from r3's machine lapin's makes on purpose (HANDOFF.md,
+/// difference from r3's machine lapin's makes on purpose (docs/lapin-inside.md,
 /// "Deliberate differences from r3"). r3 pulls the new main's result
 /// there, its caller pulls again, off the new stack, and the new
 /// bytecode's last global falls above the top. Everything else is
