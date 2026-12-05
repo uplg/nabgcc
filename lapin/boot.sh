@@ -17,7 +17,10 @@
 #     them (docs/lapin-natives.md), and the factory test (the button
 #     held eight seconds in setup mode, with the recording and WAV
 #     helpers only it used) is gone: lapin's selftest image does those
-#     checks, and the room went to TLS.
+#     checks, and the room went to TLS. Its four pages are written
+#     short (labels around their fields, no ids, unquoted attributes,
+#     one small style): the same fields, names and routes, 0.6 KB less
+#     in the image. Seven functions nothing calls are gone too.
 #
 # The compiler learns lapin's natives from natives.patch (their names,
 # numbers and types; mtl/mtl_linux itself is left as it is). Nothing

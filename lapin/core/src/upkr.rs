@@ -67,16 +67,26 @@ impl Coder<'_> {
         bit
     }
 
+    /// `bit` called, not inlined, for every bit but a literal's: one
+    /// copy where there were six (ARM to ARM, no thunk), 411 bytes, for
+    /// some 80 ms more at each start (power-on to the boot bytecode
+    /// running: 269 ms on the emulated rabbit, under versus.rs's 300).
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    #[inline(never)]
+    fn bit_called(&mut self, i: usize) -> bool {
+        self.bit(i)
+    }
+
     /// An Elias gamma code from the contexts at `i`: `None` past 32 bits.
     #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
-    #[inline(always)]
+    #[inline(never)]
     fn number(&mut self, mut i: usize) -> Option<usize> {
         let (mut n, mut b) = (0usize, 0);
-        while self.bit(i) {
+        while self.bit_called(i) {
             if b == 31 {
                 return None;
             }
-            n |= (self.bit(i + 1) as usize) << b;
+            n |= (self.bit_called(i + 1) as usize) << b;
             b += 1;
             i += 2;
         }
@@ -101,8 +111,8 @@ pub fn unpack(packed: &[u8], out: &mut [u8]) -> usize {
     let mut offset = 0;
     let mut after_match = false;
     while n < out.len() && c.over <= 4 {
-        if c.bit(0) {
-            if after_match || c.bit(NEW_OFFSET) {
+        if c.bit_called(0) {
+            if after_match || c.bit_called(NEW_OFFSET) {
                 match c.number(OFFSET) {
                     Some(o) => offset = o - 1,
                     None => break,

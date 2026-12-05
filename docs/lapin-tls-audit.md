@@ -52,7 +52,7 @@ a third party.
 |---|---|---|
 | Off the path (the internet) | as `clapier/docs/terrier.md` says | the same |
 | Passive on the path (the Wi-Fi, the ISP) | reads everything: orders, sounds, the key when handed over | reads TLS records: their sizes and timing, the server's name (SNI) and its certificate (TLS 1.3 encrypts the certificate: only the name and the server's address are seen) |
-| Active on the path | replaces `bc.jsp` at the next start: runs its own code, keeps the rabbit | cannot get a program or firmware image run without the program key's signature; cannot impersonate the server on a TLS line without the pinned key; can drop, delay or cut connections (the rabbit's TCP is plain), and can serve an **older** signed program (no rollback protection, see "Risks") |
+| Active on the path | replaces `bc.jsp` at the next start: runs its own code, keeps the rabbit | cannot get a program or firmware image run without the program key's signature; cannot impersonate the server on a TLS line without the pinned key; can drop, delay or cut connections (the rabbit's TCP is plain); cannot have an older signed program or image taken once a newer one was (its sequence number, see "Signed programs"); can serve again the body last taken |
 | Someone holding the server's TLS key (stolen) | (no TLS) | can impersonate the server on the line until the owner sets the keys again, and can name a "next" pin it holds, through a `keysRotate` statement only if it also holds the program key; cannot run code |
 | Someone holding the program key | (no signatures) | can run any program on the rabbits that trust it: it is the root key after the button |
 | Someone in Wi-Fi range while the rabbit is in setup mode (button held at power-on) | sets the server, the Wi-Fi | sets or forgets the keys too: **the button is the root of trust**, as for everything the setup page sets |
@@ -323,9 +323,19 @@ replaces the chain.
 `trust.rs` and `natives.rs`; the formats are in `docs/lapin-natives.md`.
 
 - **The signed message carries its kind.** A program is
-  `body ‖ r ‖ s ‖ "LPRG"`, signed over SHA-256(body ‖ "LPRG"); a
-  firmware image the same with "LFWR". A signature of one is never
-  taken for the other.
+  `body ‖ seq ‖ r ‖ s ‖ "LPRG"`, signed over SHA-256(body ‖ seq ‖
+  "LPRG"); a firmware image the same with "LFWR". A signature of one is
+  never taken for the other.
+- **No rollback.** `seq` (4 bytes, big-endian) is the server's signing
+  sequence, one per program key, shared by programs and images. The
+  rabbit keeps the highest it has taken in the keys block and refuses a
+  body below it; it takes one equal to it (the same garenne at every
+  start) without a write, and writes a higher one down before the
+  program runs or the image is written. `keysSet` and forget set it to
+  0; a rotation keeps it for the same key and sets it to 0 for a new
+  one. A deliberate rollback is a new signature of the older body with
+  a higher number. The rescue core, frozen, checks nothing and stays
+  the way back.
 - **What a rotation must satisfy.** `keysRotate` must raise the
   generation (no replay), name a valid point as the new program key,
   and be signed by the current program key over SHA-256 of the 136-byte
@@ -336,7 +346,8 @@ replaces the chain.
 - **What writes them.**
   - `keysSet`: the boot bytecode in setup mode only.
   - `keysRotate`: signed by the current program key.
-  - The firmware: it promotes the next pin when it opens a connection.
+  - The firmware: it promotes the next pin when it opens a connection,
+    and raises the sequence number.
 - **The rescue core** takes unsigned images at a press of the button.
   The button is the root of trust, and the rescue core is frozen and
   stays the way back.
@@ -550,12 +561,29 @@ cargo nextest run --release --test tls --test keys --test lapin
   - Refused: a wrong pin, a tampered record, a TLS 1.2 server.
   - A handshake cut short never opens.
   - The stacks and watchdog stay within budget.
+  - A connection opened with the next pin makes it the current one.
 - **`keys.rs`.**
-  - Signed programs are taken and others refused.
-  - A keyless rabbit runs anything; a damaged block runs nothing.
-  - The setup page sets and forgets the keys.
+  - Signed programs are taken and others refused; one below the
+    highest number taken is refused, the same taken with nothing
+    written, a higher one written down.
+  - Signed images over the air, handed over as garenne hands them:
+    taken without their trailer, their number kept; unsigned, tampered
+    with, signed by another key, signed as a program, or older:
+    refused, nothing written, the bytecode goes on.
+  - A keyless rabbit runs anything and takes any image, signed or not;
+    a damaged block runs nothing.
+  - The setup page sets and forgets the keys, and leaves them as they
+    are when not asked; its update form takes an unsigned image whatever
+    the key.
   - A downloaded program cannot (`keysSet` answers -2; its `save` over
     them is ignored).
+  - `keysRotate` through the firmware: taken once, refused replayed or
+    badly signed.
+  - `sha256`, `hmacSha256` and `cteq` from bytecode, against FIPS 180-2
+    and RFC 4231.
+- **`first_flash.rs`.** lapin 0.1 (the release on the rabbits out
+  there, `artifacts/lapin-0.1.bin`) taken to this lapin by garenne
+  v0.5.0 over the air, the image signed.
 - **`lapin.rs`.** The bench's TLS costs, as below.
 
 ### Costs on the emulated rabbit
@@ -592,9 +620,10 @@ cargo nextest run --release --test tls --test keys --test lapin
 
 ## Risks and what is left
 
-- **Rollback.** An active attacker can serve an older signed program
-  with a known flaw. A version floor in the signed trailer, kept in the
-  keys block, would close it; it is not done.
+- **Rollback, what is left.** After the keys are set again with the
+  same program key, the sequence number is 0, and an old body signed
+  by that key is taken until a newer one raises it. The rescue core
+  takes any image at a press of the button, by design.
 - **The multiplier's timing**: a residual leak of the scalar; see
   above.
 - **The RNG**: unmeasured on a real rabbit.

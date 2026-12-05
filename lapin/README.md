@@ -3,7 +3,8 @@
 A firmware for the Nabaztag:tag written in Rust, to replace the C one
 in this repository. It is developed against the emulator in
 `../tools/emu`: nothing goes to a real rabbit before it passes there.
-It runs on one since 2026-11-30.
+lapin 0.1 has run on a real rabbit since 2026-11-30, and on a second
+since 2026-12-05; lapin 0.2 has not run on a real rabbit yet.
 
     ./build.sh                                      # needs a nightly toolchain
     (cd ../tools/emu && cargo run --release -- ../../lapin/target/thumbv4t-none-eabi/release/lapin)
@@ -30,15 +31,17 @@ with lapin's name for its `BUILD`, and a setup page that says "WPA2 /
 WPA3" and which networks offer WPA3; `./boot.sh --check` shows that
 nothing else differs from r3's) on the
 Metal machine, whose calls to the board (`fw/src/host.rs`) go to this
-firmware's drivers and its 802.11 station. 123.6 KB of the 124 KB,
-rescue core included, the boot bytecode's 24.9 KB included.
+firmware's drivers and its 802.11 station. 125 556 bytes of the
+126 904 a signed image may take (124 KB less its 72-byte trailer),
+rescue core included, the boot bytecode's 22 277 bytes included.
 
 lapin 0.2 adds:
 - TLS 1.3 for the bytecode's connections, the server known by a pinned
   key;
 - HMAC-SHA256 and SHA-256 natives;
 - programs and firmware images that must be signed by a key given at
-  setup;
+  setup, each with a sequence number: an older signed body is not
+  taken again;
 - a card on the setup page to set the keys and to forget them.
 
 `../docs/lapin-natives.md` is its interface; `../docs/lapin-tls-audit.md`
@@ -140,9 +143,19 @@ start and writes the application (`docs/first-flash.md`).
 
 ## What is left
 
-On the real rabbit, WPA3 runs (a Freebox, which keeps it in an RSN
-override element: `over=` and `sel=` in the identity card). Not yet
-exercised there: the rescue network and its two button gestures, the
-update page (and Violet's own firmware at all, even in the emulator:
-no image of it is here), and the console's lines, which
+On the real rabbit (lapin 0.1), WPA3 runs (a Freebox, which keeps it
+in an RSN override element: `over=` and `sel=` in the identity card).
+
+The update page has been used once on a real rabbit, from Violet's own
+factory firmware (boot bytecode 0.0.0.10), on 2026-12-05: `/u.htm`
+opened in Firefox on an Android phone, lapin 0.1's `.sim` sent, the
+rabbit restarted by itself in about 40 seconds, and no
+`Nabaztag-secours` network appeared; it now answers
+`LAPN lapin0.1 up=1 link=wpa3 ... held=1` on its home network. Whether
+the rescue core finished the write from the external RAM is not known.
+The emulator covers Violet's firmware with boot bytecode 0.0.0.12, when
+its image is in `artifacts/` (`tools/emu/tests/update_page.rs`).
+
+Not yet exercised on a real rabbit: anything of lapin 0.2, the rescue
+network and its two button gestures, and the console's lines, which
 nobody has read (`../docs/first-flash.md`).

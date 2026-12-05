@@ -73,12 +73,7 @@ fn the_rescue_core_alone_is_refused_and_the_bytecode_goes_on() {
     let Some(image) = lapin() else { return };
     let update = metal::flash_firmware_then_print(&image[..RESCUE], 4243);
     let mut m = rabbit(&image, &update);
-    until(&mut m, 60_000, "the bytecode going on", |m| {
-        m.console().contains("4243")
-    });
-    assert_eq!(m.events, [], "restarted");
-    let ops = m.soc.flash_erases + m.soc.flash_programs;
-    assert_eq!(ops, 0, "something written");
+    common::refused_and_went_on(&mut m, "the core alone");
 }
 
 /// What garenne does with a lapin image, on a rabbit that runs lapin:

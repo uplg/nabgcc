@@ -211,6 +211,7 @@ impl Board {
             generation: 0,
             pins: [[0; 32]; 2],
             program: [0; 64],
+            seq: 0,
         };
         if !pin.is_empty() {
             let Some(p) = trust::parse_pin(pin) else {
@@ -245,8 +246,8 @@ impl Board {
         // An image sent from the setup page: the button was pressed, as
         // for the keys themselves.
         let by_hand = firmware && from_boot && self.station.mode == Mode::Master;
-        let key = match stored() {
-            Stored::Keys(k) if k.program != [0; 64] => k.program,
+        let keys = match stored() {
+            Stored::Keys(k) if k.program != [0; 64] => k,
             Stored::Broken if !by_hand => {
                 uart::write(b"lapin: keys damaged\n");
                 return None;
@@ -256,15 +257,25 @@ impl Board {
         if by_hand {
             return Some(bare);
         }
-        let taken = trust::check(data, &key, mark, &mut fed);
-        if taken.is_none() {
-            uart::write(if firmware {
-                b"lapin: firmware not signed\n".as_slice()
-            } else {
-                b"lapin: program not signed\n".as_slice()
-            });
-        }
-        taken
+        // Taken at the highest number taken or above (the same garenne
+        // at every start); the flash written only when it rises.
+        let why: &[u8] = match trust::check(data, &keys.program, mark, &mut fed) {
+            Some((body, seq)) if seq >= keys.seq => {
+                if seq > keys.seq {
+                    store(&Keys { seq, ..keys });
+                }
+                return Some(body);
+            }
+            Some(_) => b" older than one taken\n",
+            None => b" not signed\n",
+        };
+        uart::write(if firmware {
+            b"lapin: firmware".as_slice()
+        } else {
+            b"lapin: program"
+        });
+        uart::write(why);
+        None
     }
 
     /// The public-key work of a connection, a step at a time

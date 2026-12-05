@@ -6,15 +6,18 @@ emulator's unless a line says otherwise.
 
 ## Worth knowing
 
-**Flash budget.** 124 KB below the settings sector. lapin 0.2 takes
-123.6 KB (126 524 bytes, lapin-full.bin): 452 bytes left.
+**Flash budget.** 124 KB below the settings sector, less the 72 bytes
+of the trailer a signed image carries (`docs/lapin-natives.md`): an
+image may take 126 904 bytes, and `build.sh` fails above. lapin 0.2
+takes 125 556 bytes (lapin-full.bin): 1 348 bytes left.
 
 It includes:
 - the rescue core's 20 KB (20 012 bytes used of its 20 472, frozen);
-- the boot bytecode's 24.9 KB, packed to 13.9 KB in upkr's format
+- the boot bytecode's 22 277 bytes, packed to 9 603 in upkr's format
   (`lapin/core/src/upkr.rs`). It is unpacked into the machine's memory
   at every start (131 ms on the emulated rabbit, against 20 for the
-  LZSS of 0.1) and checked there against the CRC-32 of what was packed.
+  LZSS of 0.1; some 80 ms more since its coder's bit is called rather
+  than inlined outside the literals, for 411 bytes) and checked there against the CRC-32 of what was packed.
   A mismatch is a failed start.
 - the Wi-Fi stick's 8051 program, packed the same way (1 017 bytes for
   1 600), unpacked into the external RAM before each load and checked
@@ -34,6 +37,17 @@ bytes):
 | no memmove | 760 |
 | the curve's cold functions at opt "s" | 360 |
 | the keys block checked by SHA-256 rather than its own CRC | about 100 |
+
+The last room, once the sequence number was in (it cost 304 bytes and
+left 76):
+
+| What | Bytes freed |
+|---|---|
+| the setup pages written short, every field, name and route kept; then fewer words | 709 |
+| upkr's coder's bit called rather than inlined, but for literals (80 ms more at each start) | 411 |
+| the leds' table of currents kept as its steps | 117 |
+| seven functions of the boot bytecode that nothing called | 62 |
+| the forget box's longer label, the keys touched only when asked | -27 |
 
 Against that, lapin 0.2 adds about 16 KB:
 - TLS (state machine, records, GCM, CCM, ECDSA, the key schedule):
@@ -231,8 +245,9 @@ counts no failed start even if the RAM kept the counting words, a
 watchdog restart counts even if they were lost (a "start afresh" is now a word of its own, not a
 cleared one).
 
-**The review.** Three independent reviews (station and crypto, the
-machine against the C, the firmware and rescue core) found about forty
+**The review.** Three reviews by this project's own AI agents, not
+independent of it (station and crypto, the machine against the C, the
+firmware and rescue core), found about forty
 problems, fixed with a test each: among them a WPA3 link that never
 noticed its access point had forgotten it (SA Query now), no replay
 check on frames the stick decrypts, a transition network forced down

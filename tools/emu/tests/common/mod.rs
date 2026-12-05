@@ -633,6 +633,29 @@ pub fn in_setup_mode(image: &[u8]) -> Machine {
     m
 }
 
+/// A board flashed with `image`, `prepare`d before it starts, started
+/// with its button held, in setup mode, and a phone on its network with
+/// an address.
+pub fn in_setup_mode_with(image: &[u8], prepare: impl FnOnce(&mut Machine)) -> Machine {
+    let mut m = machine(image);
+    prepare(&mut m);
+    press(&mut m, 2000, 0);
+    phone_looks_for(&mut m, "Nabaztag");
+    phone_gets_an_address(&mut m);
+    m
+}
+
+/// The bytecode handed an image that the firmware refused went on (it
+/// prints 4243 after `flashFirmware`): no restart, nothing written.
+pub fn refused_and_went_on(m: &mut Machine, what: &str) {
+    until(m, 60_000, "the bytecode going on", |m| {
+        m.console().contains("4243")
+    });
+    assert_eq!(m.events, [], "{what}: restarted");
+    let ops = m.soc.flash_erases + m.soc.flash_programs;
+    assert_eq!(ops, 0, "{what}: something written");
+}
+
 /// Wait for the phone to get an address from the rabbit in setup mode.
 pub fn phone_gets_an_address(m: &mut Machine) {
     until_by(m, 30_000, 20, "an address for the phone", |m| {
@@ -712,4 +735,59 @@ pub fn frame(control: [u8; 2], a1: [u8; 6], a2: [u8; 6], a3: [u8; 6], rest: &[u8
     f.extend(a3);
     f.extend(rest);
     f
+}
+
+/// lapin 0.2's keys (`lapin/core/src/trust.rs`, `docs/lapin-natives.md`):
+/// the block the settings hold them in, and bodies and statements signed
+/// as a server signs them.
+pub mod keys {
+    use p256::ecdsa::signature::hazmat::PrehashSigner;
+    use p256::ecdsa::{Signature, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    /// Where the block is in the settings sector, and its length.
+    pub const AT: usize = 0xD00;
+    pub const LEN: usize = 144;
+    /// A signed body's trailer: the sequence number, r, s, the mark.
+    pub const TRAILER: usize = 72;
+
+    /// A program key, from a seed.
+    pub fn signer(seed: u8) -> SigningKey {
+        SigningKey::from_slice(&[seed; 32]).unwrap()
+    }
+
+    /// Its public half as the block holds it: x then y.
+    pub fn public(k: &SigningKey) -> [u8; 64] {
+        k.verifying_key().to_sec1_point(false).as_bytes()[1..]
+            .try_into()
+            .unwrap()
+    }
+
+    /// The block: "LKY1", the generation, the two pins, the program
+    /// key, the highest sequence number taken, the first four bytes of
+    /// the SHA-256 of all that.
+    pub fn block(generation: u32, pins: [[u8; 32]; 2], program: &[u8; 64], seq: u32) -> Vec<u8> {
+        let mut b = b"LKY1".to_vec();
+        b.extend(generation.to_le_bytes());
+        b.extend(pins.concat());
+        b.extend(program);
+        b.extend(seq.to_le_bytes());
+        let check = Sha256::digest(&b);
+        b.extend(&check[..4]);
+        b
+    }
+
+    /// r and s over SHA-256 of `message`.
+    pub fn sign(k: &SigningKey, message: &[u8]) -> Vec<u8> {
+        let sig: Signature = k.sign_prehash(&Sha256::digest(message)).unwrap();
+        sig.to_bytes().to_vec()
+    }
+
+    /// `body` with its trailer: the sequence number `seq` (big-endian),
+    /// r, s, the mark ("LPRG" or "LFWR"), over SHA-256(body ‖ seq ‖ mark).
+    pub fn signed(k: &SigningKey, body: &[u8], seq: u32, mark: &[u8; 4]) -> Vec<u8> {
+        let body = [body, &seq.to_be_bytes()].concat();
+        let sig = sign(k, &[&body[..], mark].concat());
+        [&body[..], &sig[..], mark].concat()
+    }
 }

@@ -21,6 +21,7 @@ use nabemu::config::Config;
 use nabemu::lan::{Lan, Response};
 use nabemu::soc::{CLOCK_HZ, FLASH_ERASE_MAX_MS, FLASH_ERASE_MS, FLASH_PROGRAM_US, ResetCause};
 use nabemu::{Event, Machine, Snapshot, metal};
+use sha2::{Digest, Sha256};
 
 /// What the rabbit is once the write is over (or cut).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,29 +540,7 @@ fn the_real_garenne_takes_r3_to_lapin() {
         return;
     }
     let mut m = on_network(&r3(), open());
-    // Garenne's server is the one the settings name.
-    let mut config = Config::read(&m.soc.flash).unwrap();
-    config.server = "192.168.1.1/vl".into();
-    config.install(&mut m.soc.flash);
-    let mut lan = Lan::new();
-    let (image, bytecode) = (full.clone(), garenne);
-    lan.handler = Box::new(move |r| {
-        if r.target.starts_with("/vl/fw/lapin-full.bin") {
-            Response::ok(image.clone())
-        } else {
-            Response::ok(bytecode.clone())
-        }
-    });
-    m.lan = Some(lan);
-    common::until(&mut m, 60_000, "garenne awake", |m| {
-        garenne_log(m).iter().any(|l| l.contains("awake"))
-    });
-    let sum = adler32(&full);
-    let command = format!("grn1 fw /vl/fw/lapin-full.bin {} {sum:08x}", full.len());
-    m.lan
-        .as_mut()
-        .unwrap()
-        .send_udp(9998, 9998, command.as_bytes());
+    told_to_flash(&mut m, garenne, &full);
     common::until(&mut m, 120_000, "the two restarts", |m| m.events.len() >= 2);
     assert_eq!(
         m.events,
@@ -576,6 +555,85 @@ fn the_real_garenne_takes_r3_to_lapin() {
     common::until(&mut m, 120_000, "garenne awake on lapin", |m| {
         garenne_log(m)[log..].iter().any(|l| l.contains("awake"))
     });
+}
+
+/// Garenne served from the server the settings name, awake, then told
+/// to flash `image` as clapier tells it (`grn1 fw`, its length and
+/// Adler-32), the image served at the path it names.
+fn told_to_flash(m: &mut Machine, garenne: Vec<u8>, image: &[u8]) {
+    let mut config = Config::read(&m.soc.flash).unwrap();
+    config.server = "192.168.1.1/vl".into();
+    config.install(&mut m.soc.flash);
+    let mut lan = Lan::new();
+    let served = image.to_vec();
+    lan.handler = Box::new(move |r| {
+        if r.target.starts_with("/vl/fw/lapin-full.bin") {
+            Response::ok(served.clone())
+        } else {
+            Response::ok(garenne.clone())
+        }
+    });
+    m.lan = Some(lan);
+    common::until(m, 60_000, "garenne awake", |m| {
+        garenne_log(m).iter().any(|l| l.contains("awake"))
+    });
+    let sum = adler32(image);
+    let command = format!("grn1 fw /vl/fw/lapin-full.bin {} {sum:08x}", image.len());
+    m.lan
+        .as_mut()
+        .unwrap()
+        .send_udp(9998, 9998, command.as_bytes());
+}
+
+/// lapin 0.1, the firmware on the rabbits out there: the image of the
+/// release `lapin-0.1` (`artifacts/lapin-0.1.bin`, its SHA-256 below),
+/// the one this lapin must take over from.
+fn lapin_0_1() -> Option<Vec<u8>> {
+    const SHA256: &str = "0fad6e75800fc1f1dc7ec324fc72212a28f456d8c81c838bb9377b3a3c423f88";
+    let path = format!(
+        "{}/../../artifacts/lapin-0.1.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let Ok(image) = std::fs::read(&path) else {
+        nabemu::testing::missing(&format!("no {path}"));
+        return None;
+    };
+    let sum: String = Sha256::digest(&image)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(sum, SHA256, "{path}: not the release lapin-0.1");
+    Some(image)
+}
+
+/// The way the rabbits out there come to this lapin tonight: lapin 0.1
+/// runs garenne v0.5.0 (what `scripts/garenne.sh` fetches), told to
+/// flash this image as clapier will serve it, signed (0.1 reads no
+/// signature). 0.1 refuses the core alone, writes the application of
+/// the whole image under the same rescue core, restarts once, and this
+/// lapin runs garenne again, given no key: it takes any program.
+#[test]
+fn the_real_garenne_takes_lapin_0_1_to_this_lapin() {
+    let (Some(full), Some(garenne), Some(old)) = (lapin(), garenne(), lapin_0_1()) else {
+        return;
+    };
+    assert_eq!(
+        old[..RESCUE],
+        full[..RESCUE],
+        "0.1 runs the same rescue core"
+    );
+    let signed = common::keys::signed(&common::keys::signer(0x42), &full, 1, b"LFWR");
+    let mut m = on_network(&old, open());
+    told_to_flash(&mut m, garenne, &signed);
+    common::until(&mut m, 120_000, "the restart", |m| !m.events.is_empty());
+    assert_eq!(m.events, [Event::Reset(ResetCause::Watchdog)]);
+    assert_eq!(m.soc.flash[..full.len()], full[..], "the image in place");
+    assert_eq!(m.soc.flash_sector_erases[..5], [0; 5], "the core rewritten");
+    let log = garenne_log(&m).len();
+    common::until(&mut m, 120_000, "garenne awake on this lapin", |m| {
+        garenne_log(m)[log..].iter().any(|l| l.contains("awake"))
+    });
+    assert!(m.console().contains("lapin 0.2"), "{}", m.console());
 }
 
 /// Adler-32, as clapier announces an image to garenne.
