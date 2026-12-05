@@ -282,7 +282,7 @@ rabbit makes it the current one and forgets the old.
 
 ### Where
 
-In the settings sector, 0xD00 to 0xDFF, reserved for lapin (140 bytes
+In the settings sector, 0xD00 to 0xDFF, reserved for lapin (144 bytes
 used):
 
 | Offset | Bytes | What |
@@ -292,7 +292,12 @@ used):
 | 0xD08 | 32 | pin: current |
 | 0xD28 | 32 | pin: next (zeros: none) |
 | 0xD48 | 64 | program key, x then y (zeros: none) |
-| 0xD88 | 4 | the first 4 bytes of the SHA-256 of 0xD00..0xD88 |
+| 0xD88 | 4 | the highest sequence number of a signed program or image taken, little-endian |
+| 0xD8C | 4 | the first 4 bytes of the SHA-256 of 0xD00..0xD8C |
+
+(A block of an earlier build of lapin 0.2, 140 bytes, its check at
+0xD88, reads as damaged: it trusts nothing until the setup page writes
+it again. None was ever on a real rabbit.)
 
 The other users of the settings sector:
 
@@ -305,7 +310,8 @@ The other users of the settings sector:
 
 No bytecode can write 0xD00..0xDFF: a `save` over it writes everything
 else and leaves lapin's block as it is. Only `keysSet`, `keysRotate` and
-the firmware (promoting the next pin) write there.
+the firmware (promoting the next pin, raising the sequence number)
+write there.
 
 A block that does not start with `LKY1` (erased) means the rabbit was
 given nothing. A block that says `LKY1` but whose check fails is
@@ -322,15 +328,17 @@ from anywhere else, it answers -2 and changes nothing.
 - `key`: the program key, 130 hex digits (`04`, x, y: SEC 1's
   uncompressed form, e.g. `openssl ec -pubout -conv_form uncompressed
   -outform DER | tail -c 65 | xxd -p`), or nil or empty for none.
-- It writes both, the generation 0 and no next pin.
+- It writes both, the generation 0, no next pin, and the sequence
+  number 0.
 - A pin or key that does not read (not hex, wrong length, not a point
   of the curve) answers -1 and writes nothing.
-- Both nil or empty means **forget**: lapin's block is erased, and
-  garenne's key at 0xE00 too.
+- Both nil or empty means **forget**: lapin's block is erased (the
+  sequence number with it), and garenne's key at 0xE00 too.
 
-The setup page has a card for this: "Server key pin", "Program key",
-and "Forget the server's keys and the rabbit's own key". A field left
-empty leaves the keys as they are.
+The setup page has a card for this: "Server key pin" (field `x`),
+"Program key" (field `y`), and the box "Forget the server's keys and
+the rabbit's own key" (field `q`, value 1). A field left empty, or not
+sent, leaves the keys as they are.
 
 ### `keysRotate statement signature` → generation or -1
 
@@ -347,7 +355,11 @@ It is taken if all of these hold:
   replayed;
 - the new program key is a point of the curve.
 
-It answers the new generation, or -1 and changes nothing.
+It answers the new generation, or -1 and changes nothing. The sequence
+number stays with the key: kept when the statement names the program
+key held, 0 when it names a new one (the new key's sequence starts
+afresh, and nothing the old key signed verifies any more). Promoting
+the next pin keeps it too.
 
 It blocks the VM about 0.9 s (a signature check; the watchdog is fed
 meanwhile, the sound is not). It is for rare use.
@@ -360,15 +372,50 @@ When the rabbit holds a program key, `bytecode` takes only a program
 that ends with its signature:
 
 ```
-program bytes ‖ r (32) ‖ s (32) ‖ "LPRG"
+program bytes ‖ seq (4, big-endian) ‖ r (32) ‖ s (32) ‖ "LPRG"
 ```
 
-The signature is ECDSA P-256 over SHA-256(program bytes ‖ "LPRG"). The
-four bytes "LPRG" are signed too, so a program's signature is never
-taken for a firmware image's.
+The signature is ECDSA P-256 over SHA-256(program bytes ‖ seq ‖
+"LPRG"), by the program key; r and s are 32 bytes each, big-endian, no
+DER. The trailer is 72 bytes. The four bytes "LPRG" are signed too, so
+a program's signature is never taken for a firmware image's.
+
+`seq` is the server's signing sequence: one counter per program key,
+shared by the programs and the images it signs, never going down.
 
 A program not so signed is refused: `bytecode` answers nil, the running
 bytecode goes on, and the console says `lapin: program not signed`.
+
+### The sequence number: no rollback
+
+The rabbit keeps the highest `seq` it has taken (0xD88). A signed
+program or image is taken if its `seq` is **at least** that number:
+
+- below it, it is refused as a signed body replayed (`lapin: program
+  older than one taken`, or `firmware`);
+- equal, it is taken, and nothing is written: the same signed garenne
+  is fetched at every start;
+- above, it is taken, and the number is written down first.
+
+`keysSet` and forget set it back to 0. The rescue core knows nothing of
+it: it is frozen, and stays the way back with the button.
+
+**Replaying an old signed body is refused.** An attacker on the path
+who kept a signed program or image with a known flaw cannot have it
+taken once a newer one was.
+
+**A deliberate rollback by the owner** is a new signature: the server
+signs the older body again with a new, higher `seq`. The rabbit takes
+it as any newer body.
+
+What is left: after the keys are set again (or forgotten and set) with
+the same program key, the number is 0, and any old body signed by that
+key is taken until a newer one raises it. The server can close this by
+sending its latest signed program at once (garenne at the next start
+does).
+
+`seq` must not reach 2^32 - 1: past it, nothing newer can be signed
+under that key; rotate the key long before.
 
 **How the signature travels with `bc.jsp`.** The boot fetches `bc.jsp`
 and keeps only what is inside its `amber` container: `amber`, 8 hex
@@ -393,14 +440,23 @@ When the rabbit holds a program key, an image is taken only if it ends
 with its signature:
 
 ```
-image ‖ r ‖ s ‖ "LFWR"
+image ‖ seq (4, big-endian) ‖ r (32) ‖ s (32) ‖ "LFWR"
 ```
 
-The signature is over SHA-256(image ‖ "LFWR"), by the same key. The
-trailer is cut off before the image is written.
+The signature is over SHA-256(image ‖ seq ‖ "LFWR"), by the same key;
+`seq` is the same counter as the programs' and follows the same rule
+(above). The trailer is cut off before the image is written. A signed
+image, trailer included, must fit below the settings sector (0x1F000
+bytes, which `flashFirmware` and garenne both check): the image itself
+at most 126 904 bytes. `lapin/build.sh` fails above that.
+
+A rabbit given no program key takes an image as before, signed or not
+(a trailer is cut off), and keeps no number. lapin 0.1 and r3 read no
+trailer: the signed image goes to them unchanged.
 
 There is one exception: an image sent from the setup page's update form
-(the button again) is taken unsigned.
+(the button again) is taken unsigned, and leaves the number as it
+was.
 
 The rescue core, which takes images from its own open network at a
 press of the button, does not check signatures: it is the way back when
@@ -409,7 +465,17 @@ everything else is lost.
 ### What the server must do
 
 Sign every `bc.jsp` body and every firmware image it serves with the
-program key, as above. Show the rabbit's owner, at setup time:
+program key, as above, each with the next number of its sequence (or
+the number it was signed with before, for the same body served again).
+Programs and images share the sequence, so the `bc.jsp` it serves must
+always carry a number at least the highest it has signed under that
+key: once a rabbit took an image signed at N, a garenne still signed
+at N - 1 is refused at its next start (the boot keeps asking, and runs
+nothing until it is given one at N or above). Signing garenne again
+whenever an image is signed, or signing each `bc.jsp` with the current
+number, does it.
+
+Show the rabbit's owner, at setup time:
 
 - the line's pin (64 hex digits);
 - the program key (130 hex digits).
